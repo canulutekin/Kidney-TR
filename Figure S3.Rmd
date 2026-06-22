@@ -1,0 +1,1120 @@
+---
+title: "Figure S3"
+author: "Can Ulutekin"
+date: "2026-03-09"
+output: html_document
+---
+
+### Cleanup
+
+```{r}
+rm(list = ls())
+```
+
+### Packages
+
+```{r}
+library(tidyverse)
+library(ggh4x)
+library(ggrepel)
+library(egg)
+library(ggprism)
+library(rlang)
+```
+
+### Color Palettes
+
+```{r}
+cp_main_clust <- c(CD4 = "#586FE1", CD8 = "#B162CB", B = "#57BC65",
+                   NK = "#E85A5A", gdT = "#E8B34F",
+                   Treg = "#30D9BA", `NKT-like` = "#CD5E93",
+                   Myeloid = "#CD9556")
+
+cp_timepoint <- c(D0 = "#F0D08E", M3 = "#E2A97E", M12 = "#CB8276")
+
+cp_induction <- c("None" = "#4a7a96", "aCD25" = "#88AF5E", "ATG" = "#F6B076")
+```
+
+### Custom Functions
+
+```{r}
+custom_pval_unpaired <- function(value_col, group_col, group_order){
+  data_ <- data.frame(group = group_col, value = value_col) %>%
+    dplyr::filter(group %in% group_order) %>%
+    dplyr::mutate(group = factor(group, levels = group_order)) %>%
+    dplyr::arrange(group) %>%
+    na.omit()
+  
+  x <- data_ %>%
+    dplyr::filter(group == group_order[1]) %>%
+    .$value
+  
+  y <- data_ %>%
+    dplyr::filter(group == group_order[2]) %>%
+    .$value
+  
+  if(length(x) <= 1 | length(y) <= 1){
+    return(NA_real_)
+  }
+  
+  result <- wilcox.test(x, y, paired = FALSE)
+  return(result$p.value)
+}
+
+custom_delta_mean <- function(value_col, group_col, group_order){
+  data_ <- data.frame(group = group_col, value = value_col) %>%
+    dplyr::filter(group %in% group_order) %>%
+    dplyr::mutate(group = factor(group, levels = group_order)) %>%
+    dplyr::arrange(group) %>%
+    na.omit()
+  
+  x <- data_ %>%
+    dplyr::filter(group == group_order[1]) %>%
+    .$value
+  
+  y <- data_ %>%
+    dplyr::filter(group == group_order[2]) %>%
+    .$value
+  
+  if(length(x) <= 1 | length(y) <= 1){
+    return(NA_real_)
+  }
+  
+  x <- mean(x)
+  y <- mean(y)
+  
+  result <- abs(y - x)
+  
+  return(result)
+}
+
+custom_sign <- function(value_col, group_col, group_order, by = "mean"){
+  data_ <- data.frame(group = group_col, value = value_col) %>%
+    dplyr::filter(group %in% group_order) %>%
+    dplyr::mutate(group = factor(group, levels = group_order)) %>%
+    dplyr::arrange(group) %>%
+    na.omit()
+  
+  x <- data_ %>%
+    dplyr::filter(group == group_order[1]) %>%
+    .$value
+  
+  y <- data_ %>%
+    dplyr::filter(group == group_order[2]) %>%
+    .$value
+  
+  if(length(x) <= 1 | length(y) <= 1){
+    return(NA_real_)
+  }
+  
+  if(by == "mean"){
+   diff <- mean(y) - mean(x) 
+  }
+  
+  if(by == "median"){
+    diff <- median(y) - median(x) 
+  }
+  
+  return(sign(diff))
+}
+
+custom_stat_format <- function(data_stat, p_val_col, comparison_col = NULL, step_group_by = NULL){
+  
+  if(!is.null(comparison_col)){
+    all_comp <- data_stat %>%
+      dplyr::select(dplyr::all_of(comparison_col)) %>%
+      dplyr::arrange(!!rlang::sym(comparison_col)) %>% 
+      dplyr::distinct() %>%
+      dplyr::pull(1) 
+  } else {
+    all_comp <- NA_character_
+  }
+  
+  geom_list <- list()
+  
+  for (comp_temp in all_comp) {
+    if(!is.null(comparison_col)){
+      data_stat_temp <- data_stat %>%
+        dplyr::filter(!!rlang::sym(comparison_col) == comp_temp)
+    } else {
+      # Handle the NULL case so data_stat_temp exists
+      data_stat_temp <- data_stat 
+    }
+    
+    data_stat_temp_ns <- data_stat_temp %>%
+      dplyr::filter(!!rlang::sym(p_val_col) == "NS.")
+    
+    if(nrow(data_stat_temp_ns) > 0){
+      geom_list <- append(geom_list, list(
+        add_pvalue(data_stat_temp_ns,
+                   xmin = "xmin",
+                   xmax = "xmax",
+                   label = p_val_col,
+                   y.position = "y_pos",
+                   tip.length = 0,
+                   step.group.by = step_group_by,
+                   bracket.size = 0.5,
+                   label.size = 3.5)
+      ))
+    }
+    
+    data_stat_temp_s <- data_stat_temp %>%
+      dplyr::filter(!!rlang::sym(p_val_col) != "NS.")
+    
+    if(nrow(data_stat_temp_s) > 0){
+      geom_list <- append(geom_list, list(
+        add_pvalue(data_stat_temp_s,
+                   xmin = "xmin",
+                   xmax = "xmax",
+                   label = p_val_col,
+                   y.position = "y_pos",
+                   tip.length = 0,
+                   step.group.by = step_group_by,
+                   bracket.size = 0.5,
+                   label.size = 5)
+      ))
+    }
+  }
+  
+  # Return the list of ggplot layers
+  return(geom_list)
+}
+```
+
+### Load Data
+
+```{r}
+data_surf <- readRDS(file = "../2_data/Discovery/data_surf.rds")
+data_cyto <- readRDS(file = "../2_data/Discovery/data_cyto.rds")
+data_cutoff_cyto <- readRDS(file = "../2_data/Discovery/data_cutoff_cyto.rds")
+md_sample_surf <- readRDS(file = "../2_data/Discovery/md_sample_surf.rds")
+md_sample_cyto <- readRDS(file = "../2_data/Discovery/md_sample_cyto.rds")
+md_patient <- readRDS(file = "../2_data/Discovery/md_patient.rds")
+```
+
+### Parameters
+
+```{r}
+surf_markers <- c("2B4", "CCR7", "CD16", "CD161", "CD19", "CD226", "CD25",
+                 "CD27", "CD28", "CD3", "CD38", "CD39", "CD4", "CD45RA",
+                 "CD56", "CD62L", "CD69", "CD8", "CD95", "CTLA4", "CX3CR1",
+                 "CXCR5", "Eomes", "FoxP3", "GranzymeB", "GranzymeK", "ICOS",
+                 "Ki67", "KLRG1", "PD1", "SLAMF6", "Tbet", "TCF1_7", "TCRgd",
+                 "TIGIT", "TIM3", "TOX")
+
+cyto_markers <- c("2B4", "CCR7", "CD127", "CD154", "CD16", "CD161", "CD20",
+                  "CD226", "CD25", "CD27", "CD3", "CD38", "CD39", "CD4",
+                  "CD45RA", "CD56", "CD57", "CD69", "CD8", "GMCSF",
+                  "GranzymeB", "HLADR", "IFNg", "IL17A", "IL2", "KLRG1",
+                  "PD1", "Perforin", "TCRgd", "TNF")
+
+cyto_cytokines <- c("GMCSF", "GranzymeB", "IFNg",
+                    "IL17A", "IL2", "Perforin", "TNF")
+```
+
+### Figure S3A
+
+```{r}
+clusters_of_interest <- c("CD4", "CD8", "B", "NK", "gdT", "Treg", "NKT-like")
+
+md_temp <- md_sample_surf %>%
+  dplyr::left_join(md_patient, by = "patient_id") %>%
+  dplyr::filter(rejection_classification %in% c("Stable")) %>%
+  dplyr::filter(timepoint_classification %in% c("M3", "M12")) %>%
+  dplyr::mutate(induction_classification = case_when(
+    is.na(induction_type) ~ "None",
+    induction_type == "aCD25" ~ "aCD25",
+    induction_type == "ATG" ~ "ATG",
+    .default = NA_character_
+  )) %>%
+  dplyr::mutate(induction_classification = factor(induction_classification,
+                                                  levels = c("None", "aCD25", "ATG"))) %>%
+  dplyr::select(sample_id, patient_id, timepoint_classification,
+                induction_therapy, induction_classification)
+
+data_plot <- data_surf %>%
+  dplyr::filter(main_clust %in% c(clusters_of_interest, "Unclassified")) %>%
+  dplyr::inner_join(md_temp, by = "sample_id") %>%
+  dplyr::group_by(patient_id, timepoint_classification) %>%
+  dplyr::add_tally(name = "total_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(total_count >= 5000) %>%
+  dplyr::filter(main_clust %in% clusters_of_interest) %>%
+  dplyr::group_by(patient_id, timepoint_classification, main_clust) %>%
+  dplyr::add_tally(name = "clust_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::select(patient_id, induction_classification, timepoint_classification,
+                main_clust, clust_count, total_count) %>%
+  dplyr::distinct() %>%
+  dplyr::mutate(freq = 100 * clust_count / total_count) %>%
+  dplyr::select(-c("clust_count", "total_count")) %>%
+  tidyr::pivot_wider(names_from = "main_clust",
+                     values_from = "freq", values_fill = 0) %>%
+  tidyr::pivot_longer(cols = all_of(clusters_of_interest),
+                      names_to = "main_clust", values_to = "freq") %>%
+  dplyr::mutate(main_clust = factor(main_clust, levels = clusters_of_interest))
+
+data_plot_stat <- data_plot %>%
+  dplyr::group_by(main_clust, timepoint_classification) %>%
+  dplyr::summarise(
+    aCD25 = custom_pval_unpaired(freq, induction_classification,  c("None", "aCD25")),
+    `ATG` = custom_pval_unpaired(freq, induction_classification,  c("None", "ATG"))
+  ) %>%
+  dplyr::ungroup() %>%
+  tidyr::pivot_longer(cols = c("aCD25", "ATG"),
+                      names_to = "comparison", values_to = "pval") %>%
+  dplyr::mutate(comparison = factor(comparison, levels = c("aCD25", "ATG"))) %>%
+  dplyr::group_by(timepoint_classification, comparison) %>%
+  dplyr::mutate(pval_adj = p.adjust(pval)) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(pval_sym = case_when(
+    pval > 0.05 ~ "NS.",
+    pval <= 0.05 & pval > 0.01 ~ "*",
+    pval <= 0.01 & pval > 0.001 ~ "**",
+    pval <= 0.001 ~ "***",
+    .default = NA_character_
+  )) %>%
+  dplyr::mutate(pval_adj_sym = case_when(
+    pval_adj > 0.05 ~ "NS.",
+    pval_adj <= 0.05 & pval_adj > 0.01 ~ "*",
+    pval_adj <= 0.01 & pval_adj > 0.001 ~ "**",
+    pval_adj <= 0.001 ~ "***",
+    .default = NA_character_
+  )) %>%
+  dplyr::mutate(xmin = "None") %>%
+  dplyr::mutate(xmax = comparison) %>%
+  dplyr::left_join(
+    data_plot %>%
+      dplyr::group_by(main_clust) %>%
+      dplyr::summarise(
+        y_min = min(freq, na.rm = TRUE),
+        y_max = max(freq, na.rm = TRUE)
+      ) %>%
+      dplyr::ungroup() %>%
+      dplyr::mutate(y_pos = y_min + 1.05*(y_max-y_min)),
+    by = "main_clust"
+  ) %>%
+  dplyr::mutate(y_pos = if_else(comparison == "aCD25", y_pos,
+                                y_min + 1.18*(y_max-y_min),
+                                NA_real_))
+
+ylim_CD4 <- range(data_plot %>% dplyr::filter(main_clust == "CD4") %>% .$freq)
+ylim_CD8 <- range(data_plot %>% dplyr::filter(main_clust == "CD8") %>% .$freq)
+ylim_B <- range(data_plot %>% dplyr::filter(main_clust == "B") %>% .$freq)
+ylim_NK <- range(data_plot %>% dplyr::filter(main_clust == "NK") %>% .$freq)
+ylim_gdT <- range(data_plot %>% dplyr::filter(main_clust == "gdT") %>% .$freq)
+ylim_Treg <- range(data_plot %>% dplyr::filter(main_clust == "Treg") %>% .$freq)
+ylim_NKTlike <- range(data_plot %>% dplyr::filter(main_clust == "NKT-like") %>% .$freq)
+
+p <- ggplot(data_plot) +
+  facet_nested_wrap(facets = vars(main_clust, timepoint_classification),
+                    scales = "free_y", nrow = 1) +
+  custom_stat_format(data_stat = data_plot_stat,
+                     p_val_col = "pval_adj_sym",
+                     comparison_col = "comparison",
+                     step_group_by = "main_clust") +
+  geom_boxplot(aes(x = induction_classification, y = freq,
+                   fill = induction_classification), outlier.alpha = 0) +
+  geom_jitter(aes(x = induction_classification, y = freq),
+              width = 0.2, height = 0, size = 0.5) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.3))) +
+  scale_fill_manual(values = cp_induction) +
+  xlab(label = "induction therapy") +
+  ylab(label = "% of total leukocytes") +
+  theme_bw() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1),
+        panel.grid.major.x = element_blank(),
+        panel.grid.minor.x = element_blank()) +
+  facetted_pos_scales(
+    y = list(
+      main_clust == "CD4" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_CD4, expand = expansion(mult = c(0.1, 0.3))),
+      main_clust == "CD4" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_CD4, guide = "none", expand = expansion(mult = c(0.1, 0.3))),
+      
+      main_clust == "CD8" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_CD8, expand = expansion(mult = c(0.1, 0.3))),
+      main_clust == "CD8" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_CD8, guide = "none", expand = expansion(mult = c(0.1, 0.3))),
+      
+      main_clust == "B" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_B, expand = expansion(mult = c(0.1, 0.3))),
+      main_clust == "B" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_B, guide = "none", expand = expansion(mult = c(0.1, 0.3))),
+      
+      main_clust == "NK" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_NK, expand = expansion(mult = c(0.1, 0.3))),
+      main_clust == "NK" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_NK, guide = "none", expand = expansion(mult = c(0.1, 0.3))),
+      
+      main_clust == "gdT" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_gdT, expand = expansion(mult = c(0.1, 0.3))),
+      main_clust == "gdT" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_gdT, guide = "none", expand = expansion(mult = c(0.1, 0.3))),
+      
+      main_clust == "Treg" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_Treg, expand = expansion(mult = c(0.1, 0.3))),
+      main_clust == "Treg" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_Treg, guide = "none", expand = expansion(mult = c(0.1, 0.3))),
+      
+      main_clust == "NKT-like" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_NKTlike, expand = expansion(mult = c(0.1, 0.3))),
+      main_clust == "NKT-like" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_NKTlike, guide = "none", expand = expansion(mult = c(0.1, 0.3)))
+    )
+  )
+
+width_in_cm <- 1.75 ### EDIT
+height_in_cm <- 5 ### EDIT
+p_fixed <- set_panel_size(p, width = unit(width_in_cm, "cm"),
+                          height = unit(height_in_cm, "cm"))
+
+ggsave(p_fixed, filename = "../3_figures/Figure S3A.pdf", width = 14, height = 7)
+
+rm(list = ls(pattern = "ylim_")) # cleanup
+rm(md_temp, data_plot_stat, data_plot,
+   p, width_in_cm, height_in_cm, p_fixed) # cleanup
+```
+
+### Figure S3B
+
+```{r}
+clusters_of_interest <- c("Naive", "Intermediate", "Activated")
+clusters_to_print <- c("Naive", "Activated")
+
+md_temp <- md_sample_surf %>%
+  dplyr::left_join(md_patient, by = "patient_id") %>%
+  dplyr::filter(rejection_classification %in% c("Stable")) %>%
+  dplyr::filter(timepoint_classification %in% c("M3", "M12")) %>%
+  dplyr::mutate(induction_classification = case_when(
+    is.na(induction_type) ~ "None",
+    induction_type == "aCD25" ~ "aCD25",
+    induction_type == "ATG" ~ "ATG",
+    .default = NA_character_
+  )) %>%
+  dplyr::filter(induction_classification %in% c("None", "aCD25", "ATG")) %>%
+  dplyr::mutate(induction_classification = factor(induction_classification,
+                                                  levels = c("None", "aCD25", "ATG"))) %>%
+  dplyr::select(sample_id, patient_id, timepoint_classification,
+                induction_therapy, induction_classification)
+
+data_plot <- data_surf %>%
+  dplyr::filter(main_clust == "Treg") %>%
+  dplyr::inner_join(md_temp, by = "sample_id") %>%
+  dplyr::group_by(patient_id, timepoint_classification) %>%
+  dplyr::add_tally(name = "total_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(total_count >= 500) %>%
+  dplyr::filter(sub_clust %in% clusters_of_interest) %>%
+  dplyr::group_by(patient_id, timepoint_classification, sub_clust) %>%
+  dplyr::add_tally(name = "clust_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::select(patient_id, timepoint_classification, induction_classification,
+                main_clust, sub_clust, clust_count, total_count) %>%
+  dplyr::distinct() %>%
+  dplyr::mutate(freq = 100 * clust_count / total_count) %>%
+  dplyr::select(-c("clust_count", "total_count")) %>%
+  tidyr::pivot_wider(names_from = "sub_clust", values_from = "freq", values_fill = 0) %>%
+  tidyr::pivot_longer(cols = all_of(clusters_of_interest),
+                      names_to = "sub_clust", values_to = "freq") %>%
+  dplyr::mutate(sub_clust = factor(sub_clust, levels = clusters_of_interest))
+
+data_plot_stat <- data_plot %>%
+  dplyr::group_by(main_clust, timepoint_classification, sub_clust) %>%
+  dplyr::summarise(
+    aCD25 = custom_pval_unpaired(freq, induction_classification,  c("None", "aCD25")),
+    `ATG` = custom_pval_unpaired(freq, induction_classification,  c("None", "ATG"))
+  ) %>%
+  dplyr::ungroup() %>%
+  tidyr::pivot_longer(cols = c("aCD25", "ATG"),
+                      names_to = "comparison", values_to = "pval") %>%
+  dplyr::mutate(comparison = factor(comparison, levels = c("aCD25", "ATG"))) %>%
+  dplyr::group_by(timepoint_classification, comparison) %>%
+  dplyr::mutate(pval_adj = p.adjust(pval)) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(pval_adj_sym = case_when(
+    pval_adj > 0.05 ~ "NS.",
+    pval_adj <= 0.05 & pval_adj > 0.01 ~ "*",
+    pval_adj <= 0.01 & pval_adj > 0.001 ~ "**",
+    pval_adj <= 0.001 ~ "***",
+    .default = NA_character_
+  )) %>%
+  dplyr::mutate(xmin = "None") %>%
+  dplyr::mutate(xmax = comparison) %>%
+  dplyr::left_join(
+    data_plot %>%
+      dplyr::group_by(sub_clust) %>%
+      dplyr::summarise(
+        y_min = min(freq, na.rm = TRUE),
+        y_max = max(freq, na.rm = TRUE)
+      ) %>%
+      dplyr::ungroup() %>%
+      dplyr::mutate(y_pos = y_min + 1.05*(y_max-y_min)),
+    by = "sub_clust"
+  ) %>%
+  dplyr::mutate(y_pos = if_else(comparison == "aCD25", y_pos,
+                                y_min + 1.18*(y_max-y_min),
+                                NA_real_))
+
+data_plot <- data_plot %>%
+  dplyr::filter(sub_clust %in% clusters_to_print)
+
+data_plot_stat <- data_plot_stat %>%
+  dplyr::filter(sub_clust %in% clusters_to_print)
+
+ylim_Naive <- range(data_plot %>% dplyr::filter(sub_clust == "Naive") %>% .$freq)
+ylim_Memory <- range(data_plot %>% dplyr::filter(sub_clust == "Memory") %>% .$freq)
+ylim_Activated <- range(data_plot %>% dplyr::filter(sub_clust == "Activated") %>% .$freq)
+
+p <- ggplot(data_plot) +
+  facet_nested_wrap(facets = vars(main_clust, sub_clust, timepoint_classification),
+                    scales = "free_y", nrow = 1) +
+  custom_stat_format(data_stat = data_plot_stat,
+                     p_val_col = "pval_adj_sym",
+                     comparison_col = "comparison",
+                     step_group_by = "sub_clust") +
+  geom_boxplot(aes(x = induction_classification, y = freq,
+                   fill = induction_classification), outlier.alpha = 0) +
+  geom_jitter(aes(x = induction_classification, y = freq),
+              width = 0.2, height = 0, size = 0.5) +
+  scale_y_continuous(expand = expansion(mult = c(0.1, 0.3))) +
+  scale_fill_manual(values = cp_induction) +
+  xlab(label = "induction classification") +
+  ylab(label = "% of Treg cells") +
+  theme_bw() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1),
+        panel.grid.major.x = element_blank(),
+        panel.grid.minor.x = element_blank()) +
+  facetted_pos_scales(
+    y = list(
+      sub_clust == "Naive" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_Naive, expand = expansion(mult = c(0.1, 0.3))),
+      sub_clust == "Naive" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_Naive, guide = "none", expand = expansion(mult = c(0.1, 0.3))),
+
+      sub_clust == "Memory" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_Memory, expand = expansion(mult = c(0.1, 0.3))),
+      sub_clust == "Memory" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_Memory, guide = "none", expand = expansion(mult = c(0.1, 0.3))),
+
+      sub_clust == "Activated" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_Activated, expand = expansion(mult = c(0.1, 0.3))),
+      sub_clust == "Activated" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_Activated, guide = "none", expand = expansion(mult = c(0.1, 0.3)))
+    )
+  )
+
+width_in_cm <- 1.85 ### EDIT
+height_in_cm <- 5 ### EDIT
+p_fixed <- set_panel_size(p, width = unit(width_in_cm, "cm"),
+                          height = unit(height_in_cm, "cm"))
+
+ggsave(p_fixed, filename = "../3_figures/Figure S3B.pdf", width = 14, height = 7)
+
+rm(list = ls(pattern = "ylim_")) # cleanup
+rm(clusters_of_interest, data_plot, data_plot_stat, clusters_to_print,
+   p, width_in_cm, height_in_cm, p_fixed, md_temp) # cleanup
+```
+
+### Figure S3C
+
+```{r}
+clusters_of_interest <- c("Naive", "TEMRA", "Central Memory", "Effector Memory")
+clusters_to_print <- c("Naive", "TEMRA", "Central Memory", "Effector Memory")
+
+md_temp <- md_sample_surf %>%
+  dplyr::left_join(md_patient, by = "patient_id") %>%
+  dplyr::filter(rejection_classification %in% c("Stable")) %>%
+  dplyr::filter(timepoint_classification %in% c("M3", "M12")) %>%
+  dplyr::mutate(induction_classification = case_when(
+    is.na(induction_type) ~ "None",
+    induction_type == "aCD25" ~ "aCD25",
+    induction_type == "ATG" ~ "ATG",
+    .default = NA_character_
+  )) %>%
+  dplyr::filter(induction_classification %in% c("None", "aCD25", "ATG")) %>%
+  dplyr::mutate(induction_classification = factor(induction_classification,
+                                                  levels = c("None", "aCD25", "ATG"))) %>%
+  dplyr::select(sample_id, patient_id, timepoint_classification,
+                induction_therapy, induction_classification)
+
+data_plot <- data_surf %>%
+  dplyr::filter(main_clust == "CD4") %>%
+  dplyr::inner_join(md_temp, by = "sample_id") %>%
+  dplyr::group_by(patient_id, timepoint_classification) %>%
+  dplyr::add_tally(name = "total_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(total_count >= 500) %>%
+  dplyr::filter(sub_clust %in% clusters_of_interest) %>%
+  dplyr::group_by(patient_id, timepoint_classification, sub_clust) %>%
+  dplyr::add_tally(name = "clust_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::select(patient_id, timepoint_classification, induction_classification,
+                main_clust, sub_clust, clust_count, total_count) %>%
+  dplyr::distinct() %>%
+  dplyr::mutate(freq = 100 * clust_count / total_count) %>%
+  dplyr::select(-c("clust_count", "total_count")) %>%
+  tidyr::pivot_wider(names_from = "sub_clust", values_from = "freq", values_fill = 0) %>%
+  tidyr::pivot_longer(cols = all_of(clusters_of_interest),
+                      names_to = "sub_clust", values_to = "freq") %>%
+  dplyr::mutate(sub_clust = factor(sub_clust, levels = clusters_of_interest))
+
+data_plot_stat <- data_plot %>%
+  dplyr::group_by(main_clust, timepoint_classification, sub_clust) %>%
+  dplyr::summarise(
+    aCD25 = custom_pval_unpaired(freq, induction_classification,  c("None", "aCD25")),
+    `ATG` = custom_pval_unpaired(freq, induction_classification,  c("None", "ATG"))
+  ) %>%
+  dplyr::ungroup() %>%
+  tidyr::pivot_longer(cols = c("aCD25", "ATG"),
+                      names_to = "comparison", values_to = "pval") %>%
+  dplyr::mutate(comparison = factor(comparison, levels = c("aCD25", "ATG"))) %>%
+  dplyr::group_by(timepoint_classification, comparison) %>%
+  dplyr::mutate(pval_adj = p.adjust(pval)) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(pval_adj_sym = case_when(
+    pval_adj > 0.05 ~ "NS.",
+    pval_adj <= 0.05 & pval_adj > 0.01 ~ "*",
+    pval_adj <= 0.01 & pval_adj > 0.001 ~ "**",
+    pval_adj <= 0.001 ~ "***",
+    .default = NA_character_
+  )) %>%
+  dplyr::mutate(xmin = "None") %>%
+  dplyr::mutate(xmax = comparison) %>%
+  dplyr::left_join(
+    data_plot %>%
+      dplyr::group_by(sub_clust) %>%
+      dplyr::summarise(
+        y_min = min(freq, na.rm = TRUE),
+        y_max = max(freq, na.rm = TRUE)
+      ) %>%
+      dplyr::ungroup() %>%
+      dplyr::mutate(y_pos = y_min + 1.05*(y_max-y_min)),
+    by = "sub_clust"
+  ) %>%
+  dplyr::mutate(y_pos = if_else(comparison == "aCD25", y_pos,
+                                y_min + 1.18*(y_max-y_min),
+                                NA_real_))
+
+data_plot <- data_plot %>%
+  dplyr::filter(sub_clust %in% clusters_to_print)
+
+data_plot_stat <- data_plot_stat %>%
+  dplyr::filter(sub_clust %in% clusters_to_print)
+
+ylim_Naive <- range(data_plot %>% dplyr::filter(sub_clust == "Naive") %>% .$freq)
+ylim_TEMRA <- range(data_plot %>% dplyr::filter(sub_clust == "TEMRA") %>% .$freq)
+ylim_CM <- range(data_plot %>% dplyr::filter(sub_clust == "Central Memory") %>% .$freq)
+ylim_EM <- range(data_plot %>% dplyr::filter(sub_clust == "Effector Memory") %>% .$freq)
+
+p <- ggplot(data_plot) +
+  facet_nested_wrap(facets = vars(main_clust, sub_clust, timepoint_classification),
+                    scales = "free_y", nrow = 1) +
+  custom_stat_format(data_stat = data_plot_stat,
+                     p_val_col = "pval_adj_sym",
+                     comparison_col = "comparison",
+                     step_group_by = "sub_clust") +
+  geom_boxplot(aes(x = induction_classification, y = freq,
+                   fill = induction_classification), outlier.alpha = 0) +
+  geom_jitter(aes(x = induction_classification, y = freq),
+              width = 0.2, height = 0, size = 0.5) +
+  scale_y_continuous(expand = expansion(mult = c(0.1, 0.3))) +
+  scale_fill_manual(values = cp_induction) +
+  xlab(label = "induction classification") +
+  ylab(label = "% of CD4+ T cells") +
+  theme_bw() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1),
+        panel.grid.major.x = element_blank(),
+        panel.grid.minor.x = element_blank()) +
+  facetted_pos_scales(
+    y = list(
+      sub_clust == "Naive" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_Naive, expand = expansion(mult = c(0.1, 0.3))),
+      sub_clust == "Naive" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_Naive, guide = "none", expand = expansion(mult = c(0.1, 0.3))),
+
+      sub_clust == "TEMRA" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_TEMRA, expand = expansion(mult = c(0.1, 0.3))),
+      sub_clust == "TEMRA" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_TEMRA, guide = "none", expand = expansion(mult = c(0.1, 0.3))),
+
+      sub_clust == "Central Memory" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_CM, expand = expansion(mult = c(0.1, 0.3))),
+      sub_clust == "Central Memory" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_CM, guide = "none", expand = expansion(mult = c(0.1, 0.3))),
+      
+      sub_clust == "Effector Memory" & timepoint_classification == "M3" ~ scale_y_continuous(
+        limits = ylim_EM, expand = expansion(mult = c(0.1, 0.3))),
+      sub_clust == "Effector Memory" & timepoint_classification != "M3" ~ scale_y_continuous(
+        limits = ylim_EM, guide = "none", expand = expansion(mult = c(0.1, 0.3)))
+    )
+  )
+
+width_in_cm <- 1.85 ### EDIT
+height_in_cm <- 5 ### EDIT
+p_fixed <- set_panel_size(p, width = unit(width_in_cm, "cm"),
+                          height = unit(height_in_cm, "cm"))
+
+ggsave(p_fixed, filename = "../3_figures/Figure S3C.pdf", width = 14, height = 7)
+
+rm(list = ls(pattern = "ylim_")) # cleanup
+rm(clusters_of_interest, data_plot, data_plot_stat, clusters_to_print,
+   p, width_in_cm, height_in_cm, p_fixed, md_temp) # cleanup
+```
+
+### Figure S3D
+
+```{r}
+clusters_of_interest <- c("CD4", "CD8", "B", "NK", "gdT", "Treg", "NKT-like")
+
+markers_temp <- setdiff(surf_markers, c("GranzymeB", "GranzymeK"))
+
+md_temp <- md_sample_surf %>%
+  dplyr::left_join(md_patient, by = "patient_id") %>%
+  dplyr::filter(rejection_classification %in% c("Stable")) %>%
+  dplyr::filter(timepoint_classification %in% c("M3", "M12")) %>%
+  dplyr::mutate(induction_classification = case_when(
+    is.na(induction_type) ~ "None",
+    induction_type == "aCD25" ~ "aCD25",
+    induction_type == "ATG" ~ "ATG",
+    .default = NA_character_
+  )) %>%
+  dplyr::filter(induction_classification %in% c("None", "aCD25")) %>%
+  dplyr::mutate(induction_classification = factor(induction_classification,
+                                                  levels = c("None", "aCD25"))) %>%
+  dplyr::select(sample_id, patient_id, timepoint_classification,
+                induction_therapy, induction_classification)
+
+data_plot <- data_surf %>%
+  dplyr::filter(main_clust %in% clusters_of_interest) %>%
+  dplyr::inner_join(md_temp, by = "sample_id") %>%
+  dplyr::group_by(patient_id, timepoint_classification, main_clust) %>%
+  dplyr::add_tally(name = "clust_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(clust_count >= 100) %>%
+  dplyr::group_by(patient_id, timepoint_classification, induction_classification, main_clust) %>%
+  dplyr::summarise(across(.cols = all_of(markers_temp), .fns = median)) %>%
+  dplyr::ungroup() %>%
+  tidyr::pivot_longer(cols = all_of(markers_temp),
+                      names_to = "markers", values_to = "expression") %>%
+  dplyr::mutate(main_clust = factor(main_clust, levels = clusters_of_interest))
+
+data_plot_stat <- data_plot %>%
+  dplyr::group_by(main_clust, markers, timepoint_classification) %>%
+  dplyr::summarise(
+    pval = custom_pval_unpaired(expression, induction_classification, c("None", "aCD25")),
+    delta_mean = custom_delta_mean(expression, induction_classification, c("None", "aCD25")),
+    mean_tot = mean(expression),
+    sign = custom_sign(expression, induction_classification, c("None", "aCD25"))
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(mean_tot >= 0.2) %>%
+  dplyr::group_by(main_clust, timepoint_classification) %>%
+  dplyr::mutate(pval_adj = p.adjust(pval)) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(signif_clust = if_else(
+    pval_adj <= 0.05 & abs(delta_mean) >= 0.03 & mean_tot >= 0.2, main_clust,
+    NA_character_, NA_character_)) %>%
+  dplyr::mutate(signif_marker = if_else(
+    pval_adj <= 0.05 & abs(delta_mean) >= 0.03 & mean_tot >= 0.2, markers,
+    NA_character_, NA_character_)) %>%
+  dplyr::mutate(selected = if_else(!is.na(signif_clust),
+                                   1, 0, NA_real_)) %>%
+  dplyr::mutate(signif_clust = factor(signif_clust,
+                                      levels = clusters_of_interest)) %>%
+  dplyr::arrange(selected, desc(mean_tot))
+
+p <- ggplot(data_plot_stat,
+       aes(x = sign*delta_mean, y = -log10(pval_adj))) +
+  facet_wrap(~timepoint_classification, nrow = 1) +
+  
+  geom_hline(yintercept = c(-log10(0.05)),
+             color = "black", linetype = "dashed") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray") +
+  geom_vline(xintercept = c(-0.03, 0.03), color = "black", linetype = "dashed") +
+  
+  geom_point(aes(size = mean_tot, fill = signif_clust), shape = 21) +
+  geom_text_repel(aes(label = signif_marker, color = signif_clust,
+                      size = mean_tot), max.overlaps = 20) +
+  
+  scale_fill_manual(values = cp_main_clust) +
+  scale_color_manual(values = cp_main_clust) +
+  scale_size_continuous(range = c(0, 6), limits = c(0, 1)) +
+  xlab(label = "Delta Expression") +
+  ylab(label = "-log10(adjusted p-value)") +
+  theme_bw() +
+  theme(panel.grid = element_blank()) +
+  guides(size = guide_legend(title = "Average Expression"),
+         color = "none",
+         fill = guide_legend(title = "Main Clusters",
+                              override.aes = list(size = 4)))
+
+width_in_cm <- 7 ### EDIT
+height_in_cm <- 6 ### EDIT
+p_fixed <- set_panel_size(p, width  = unit(width_in_cm, "cm"),
+                          height = unit(height_in_cm, "cm"))
+
+ggsave(p_fixed, filename = "../3_figures/Figure S3D.pdf", width = 12)
+
+rm(clusters_of_interest, markers_temp, md_temp, data_plot, data_plot_stat,
+   p, width_in_cm, height_in_cm, p_fixed) # cleanup
+```
+
+### Figure S3E
+
+```{r}
+clusters_of_interest <- c("CD4", "CD8", "B", "NK", "gdT", "Treg", "NKT-like")
+
+### Cyto
+md_temp <- md_sample_cyto %>%
+  dplyr::left_join(md_patient, by = "patient_id") %>%
+  dplyr::filter(rejection_classification %in% c("Stable", "TCMR")) %>%
+  dplyr::filter(timepoint_classification %in% c("M3", "M12")) %>%
+  dplyr::mutate(induction_classification = case_when(
+    is.na(induction_type) ~ "None",
+    induction_type == "aCD25" ~ "aCD25",
+    induction_type == "ATG" ~ "ATG",
+    .default = NA_character_
+  )) %>%
+  dplyr::filter(induction_classification %in% c("None", "aCD25")) %>%
+  dplyr::mutate(induction_classification = factor(induction_classification,
+                                                  levels = c("None", "aCD25"))) %>%
+  dplyr::select(sample_id, patient_id, timepoint_classification,
+                induction_therapy, induction_classification)
+
+data_temp <- data_cyto %>%
+  dplyr::filter(main_clust %in% clusters_of_interest) %>%
+  dplyr::inner_join(md_temp, by = "sample_id") %>%
+  dplyr::group_by(patient_id, timepoint_classification, main_clust) %>%
+  dplyr::add_tally(name = "clust_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(clust_count >= 100)
+
+### I use a for loop which makes execution time longer but memory usage less
+for (i in cyto_cytokines) {
+  cutoff_temp <- data_cutoff_cyto %>%
+    dplyr::filter(markers == i) %>%
+    .$cutoffs
+  
+  data_plot_temp <- data_temp %>%
+    dplyr::select(c("patient_id", "sample_id", "main_clust",
+                    "timepoint_classification", "clust_count",
+                    "induction_classification", all_of(i))) %>%
+    dplyr::mutate(markers := i) %>%
+    dplyr::rename(expression = all_of(i)) %>%
+    dplyr::mutate(posneg = if_else(expression >= cutoff_temp,
+                                   "positive", "negative",
+                                   NA_character_)) %>%
+    dplyr::group_by(posneg, markers, patient_id, sample_id, main_clust,
+                    timepoint_classification, clust_count, induction_classification) %>%
+    dplyr::tally(name = "pos_neg_count") %>%
+    dplyr::ungroup() %>%
+    dplyr::mutate(fix = if_else(pos_neg_count == clust_count & posneg == "negative",
+                                1, 0, NA_real_)) %>%
+    dplyr::mutate(posneg = if_else(fix == 1, "positive", posneg, NA_character_)) %>%
+    dplyr::mutate(pos_neg_count = if_else(fix == 1, 0, pos_neg_count, NA_real_)) %>%
+    dplyr::filter(posneg == "positive") %>%
+    dplyr::select(- c("posneg", "fix"))
+  
+  if(match(i, cyto_cytokines) == 1){
+    data_plot <- data_plot_temp
+  } else {
+    data_plot <- data_plot %>%
+      dplyr::bind_rows(data_plot_temp)
+  }
+}
+
+data_plot <- data_plot %>%
+  dplyr::mutate(freq_pos = 100 * pos_neg_count / clust_count) %>%
+  dplyr::arrange(patient_id, timepoint_classification, main_clust, markers)
+
+data_plot_stat <- data_plot %>%
+  dplyr::group_by(main_clust, markers, timepoint_classification) %>%
+  dplyr::summarise(
+    pval = custom_pval_unpaired(freq_pos, induction_classification, c("None", "aCD25")),
+    delta_mean = custom_delta_mean(freq_pos, induction_classification, c("None", "aCD25")),
+    mean_tot = mean(freq_pos),
+    sign = custom_sign(freq_pos, induction_classification, c("None", "aCD25"))
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(mean_tot >= 5) %>%
+  dplyr::group_by(main_clust, timepoint_classification) %>%
+  dplyr::mutate(pval_adj = p.adjust(pval)) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(signif_clust = if_else(
+    pval_adj <= 0.05 & abs(delta_mean) >= 5 & mean_tot >= 5, main_clust,
+    NA_character_, NA_character_)) %>%
+  dplyr::mutate(signif_marker = if_else(
+    pval_adj <= 0.05 & abs(delta_mean) >= 5 & mean_tot >= 5, markers,
+    NA_character_, NA_character_)) %>%
+  dplyr::mutate(selected = if_else(!is.na(signif_clust),
+                                   1, 0, NA_real_)) %>%
+  dplyr::mutate(signif_clust = factor(signif_clust,
+                                      levels = clusters_of_interest)) %>%
+  dplyr::arrange(selected, desc(mean_tot))
+
+p <- ggplot(data_plot_stat,
+       aes(x = sign*delta_mean, y = -log10(pval_adj))) +
+  facet_wrap(~timepoint_classification, nrow = 1) +
+  
+  geom_hline(yintercept = c(-log10(0.05)),
+             color = "black", linetype = "dashed") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray") +
+  geom_vline(xintercept = c(-5, 5), color = "black", linetype = "dashed") +
+  
+  geom_point(aes(size = mean_tot, fill = signif_clust), shape = 21) +
+  geom_text_repel(aes(label = signif_marker, color = signif_clust,
+                      size = mean_tot), max.overlaps = 20) +
+  
+  scale_fill_manual(values = cp_main_clust) +
+  scale_color_manual(values = cp_main_clust) +
+  scale_size_continuous(range = c(0, 6), limits = c(0, 100)) +
+  xlab(label = "Delta % of Positive") +
+  ylab(label = "-log10(adjusted p-value)") +
+  theme_bw() +
+  theme(panel.grid = element_blank()) +
+  guides(size = guide_legend(title = "Average % of Positive"),
+         color = "none",
+         fill = guide_legend(title = "Main Clusters",
+                              override.aes = list(size = 4)))
+
+width_in_cm <- 5.5 ### EDIT
+height_in_cm <- 6 ### EDIT
+p_fixed <- set_panel_size(p, width  = unit(width_in_cm, "cm"),
+                          height = unit(height_in_cm, "cm"))
+
+ggsave(p_fixed, filename = "../3_figures/Figure S3E.pdf", width = 12)
+
+rm(clusters_of_interest, md_temp, data_temp, i, cutoff_temp, data_plot_temp,
+   data_plot, data_plot_stat, p, width_in_cm, height_in_cm, p_fixed) # cleanup
+```
+
+### Figure S3F
+
+```{r}
+clusters_of_interest <- c("CD4", "CD8", "B", "NK", "gdT", "Treg", "NKT-like")
+
+markers_temp <- setdiff(surf_markers, c("GranzymeB", "GranzymeK"))
+
+md_temp <- md_sample_surf %>%
+  dplyr::left_join(md_patient, by = "patient_id") %>%
+  dplyr::filter(rejection_classification %in% c("Stable")) %>%
+  dplyr::filter(timepoint_classification %in% c("M3", "M12")) %>%
+  dplyr::mutate(induction_classification = case_when(
+    is.na(induction_type) ~ "None",
+    induction_type == "aCD25" ~ "aCD25",
+    induction_type == "ATG" ~ "ATG",
+    .default = NA_character_
+  )) %>%
+  dplyr::filter(induction_classification %in% c("None", "ATG")) %>%
+  dplyr::mutate(induction_classification = factor(induction_classification,
+                                                  levels = c("None", "ATG"))) %>%
+  dplyr::select(sample_id, patient_id, timepoint_classification,
+                induction_therapy, induction_classification)
+
+data_plot <- data_surf %>%
+  dplyr::filter(main_clust %in% clusters_of_interest) %>%
+  dplyr::inner_join(md_temp, by = "sample_id") %>%
+  dplyr::group_by(patient_id, timepoint_classification, main_clust) %>%
+  dplyr::add_tally(name = "clust_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(clust_count >= 100) %>%
+  dplyr::group_by(patient_id, timepoint_classification, induction_classification, main_clust) %>%
+  dplyr::summarise(across(.cols = all_of(markers_temp), .fns = median)) %>%
+  dplyr::ungroup() %>%
+  tidyr::pivot_longer(cols = all_of(markers_temp),
+                      names_to = "markers", values_to = "expression") %>%
+  dplyr::mutate(main_clust = factor(main_clust, levels = clusters_of_interest))
+
+data_plot_stat <- data_plot %>%
+  dplyr::group_by(main_clust, markers, timepoint_classification) %>%
+  dplyr::summarise(
+    pval = custom_pval_unpaired(expression, induction_classification, c("None", "ATG")),
+    delta_mean = custom_delta_mean(expression, induction_classification, c("None", "ATG")),
+    mean_tot = mean(expression),
+    sign = custom_sign(expression, induction_classification, c("None", "ATG"))
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(mean_tot >= 0.2) %>%
+  dplyr::group_by(main_clust, timepoint_classification) %>%
+  dplyr::mutate(pval_adj = p.adjust(pval)) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(signif_clust = if_else(
+    pval_adj <= 0.05 & abs(delta_mean) >= 0.03 & mean_tot >= 0.2, main_clust,
+    NA_character_, NA_character_)) %>%
+  dplyr::mutate(signif_marker = if_else(
+    pval_adj <= 0.05 & abs(delta_mean) >= 0.03 & mean_tot >= 0.2, markers,
+    NA_character_, NA_character_)) %>%
+  dplyr::mutate(selected = if_else(!is.na(signif_clust),
+                                   1, 0, NA_real_)) %>%
+  dplyr::mutate(signif_clust = factor(signif_clust,
+                                      levels = clusters_of_interest)) %>%
+  dplyr::arrange(selected, desc(mean_tot))
+
+p <- ggplot(data_plot_stat,
+       aes(x = sign*delta_mean, y = -log10(pval_adj))) +
+  facet_wrap(~timepoint_classification, nrow = 1) +
+  
+  geom_hline(yintercept = c(-log10(0.05)),
+             color = "black", linetype = "dashed") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray") +
+  geom_vline(xintercept = c(-0.03, 0.03), color = "black", linetype = "dashed") +
+  
+  geom_point(aes(size = mean_tot, fill = signif_clust), shape = 21) +
+  geom_text_repel(aes(label = signif_marker, color = signif_clust,
+                      size = mean_tot), max.overlaps = 20) +
+  
+  scale_fill_manual(values = cp_main_clust) +
+  scale_color_manual(values = cp_main_clust) +
+  scale_size_continuous(range = c(0, 6), limits = c(0, 1)) +
+  xlab(label = "Delta Expression") +
+  ylab(label = "-log10(adjusted p-value)") +
+  theme_bw() +
+  theme(panel.grid = element_blank()) +
+  guides(size = guide_legend(title = "Average Expression"),
+         color = "none",
+         fill = guide_legend(title = "Main Clusters",
+                              override.aes = list(size = 4)))
+
+width_in_cm <- 7 ### EDIT
+height_in_cm <- 6 ### EDIT
+p_fixed <- set_panel_size(p, width  = unit(width_in_cm, "cm"),
+                          height = unit(height_in_cm, "cm"))
+
+ggsave(p_fixed, filename = "../3_figures/Figure S3F.pdf", width = 12)
+
+rm(clusters_of_interest, markers_temp, md_temp, data_plot, data_plot_stat,
+   p, width_in_cm, height_in_cm, p_fixed) # cleanup
+```
+
+### Figure S3G
+
+```{r}
+clusters_of_interest <- c("CD4", "CD8", "B", "NK", "gdT", "Treg", "NKT-like")
+
+### Cyto
+md_temp <- md_sample_cyto %>%
+  dplyr::left_join(md_patient, by = "patient_id") %>%
+  dplyr::filter(rejection_classification %in% c("Stable", "TCMR")) %>%
+  dplyr::filter(timepoint_classification %in% c("M3", "M12")) %>%
+  dplyr::mutate(induction_classification = case_when(
+    is.na(induction_type) ~ "None",
+    induction_type == "aCD25" ~ "aCD25",
+    induction_type == "ATG" ~ "ATG",
+    .default = NA_character_
+  )) %>%
+  dplyr::filter(induction_classification %in% c("None", "ATG")) %>%
+  dplyr::mutate(induction_classification = factor(induction_classification,
+                                                  levels = c("None", "ATG"))) %>%
+  dplyr::select(sample_id, patient_id, timepoint_classification,
+                induction_therapy, induction_classification)
+
+data_temp <- data_cyto %>%
+  dplyr::filter(main_clust %in% clusters_of_interest) %>%
+  dplyr::inner_join(md_temp, by = "sample_id") %>%
+  dplyr::group_by(patient_id, timepoint_classification, main_clust) %>%
+  dplyr::add_tally(name = "clust_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(clust_count >= 100)
+
+### I use a for loop which makes execution time longer but memory usage less
+for (i in cyto_cytokines) {
+  cutoff_temp <- data_cutoff_cyto %>%
+    dplyr::filter(markers == i) %>%
+    .$cutoffs
+  
+  data_plot_temp <- data_temp %>%
+    dplyr::select(c("patient_id", "sample_id", "main_clust",
+                    "timepoint_classification", "clust_count",
+                    "induction_classification", all_of(i))) %>%
+    dplyr::mutate(markers := i) %>%
+    dplyr::rename(expression = all_of(i)) %>%
+    dplyr::mutate(posneg = if_else(expression >= cutoff_temp,
+                                   "positive", "negative",
+                                   NA_character_)) %>%
+    dplyr::group_by(posneg, markers, patient_id, sample_id, main_clust,
+                    timepoint_classification, clust_count, induction_classification) %>%
+    dplyr::tally(name = "pos_neg_count") %>%
+    dplyr::ungroup() %>%
+    dplyr::mutate(fix = if_else(pos_neg_count == clust_count & posneg == "negative",
+                                1, 0, NA_real_)) %>%
+    dplyr::mutate(posneg = if_else(fix == 1, "positive", posneg, NA_character_)) %>%
+    dplyr::mutate(pos_neg_count = if_else(fix == 1, 0, pos_neg_count, NA_real_)) %>%
+    dplyr::filter(posneg == "positive") %>%
+    dplyr::select(- c("posneg", "fix"))
+  
+  if(match(i, cyto_cytokines) == 1){
+    data_plot <- data_plot_temp
+  } else {
+    data_plot <- data_plot %>%
+      dplyr::bind_rows(data_plot_temp)
+  }
+}
+
+data_plot <- data_plot %>%
+  dplyr::mutate(freq_pos = 100 * pos_neg_count / clust_count) %>%
+  dplyr::arrange(patient_id, timepoint_classification, main_clust, markers)
+
+data_plot_stat <- data_plot %>%
+  dplyr::group_by(main_clust, markers, timepoint_classification) %>%
+  dplyr::summarise(
+    pval = custom_pval_unpaired(freq_pos, induction_classification, c("None", "ATG")),
+    delta_mean = custom_delta_mean(freq_pos, induction_classification, c("None", "ATG")),
+    mean_tot = mean(freq_pos),
+    sign = custom_sign(freq_pos, induction_classification, c("None", "ATG"))
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(mean_tot >= 5) %>%
+  dplyr::group_by(main_clust, timepoint_classification) %>%
+  dplyr::mutate(pval_adj = p.adjust(pval)) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(signif_clust = if_else(
+    pval_adj <= 0.05 & abs(delta_mean) >= 5 & mean_tot >= 5, main_clust,
+    NA_character_, NA_character_)) %>%
+  dplyr::mutate(signif_marker = if_else(
+    pval_adj <= 0.05 & abs(delta_mean) >= 5 & mean_tot >= 5, markers,
+    NA_character_, NA_character_)) %>%
+  dplyr::mutate(selected = if_else(!is.na(signif_clust),
+                                   1, 0, NA_real_)) %>%
+  dplyr::mutate(signif_clust = factor(signif_clust,
+                                      levels = clusters_of_interest)) %>%
+  dplyr::arrange(selected, desc(mean_tot))
+
+p <- ggplot(data_plot_stat,
+       aes(x = sign*delta_mean, y = -log10(pval_adj))) +
+  facet_wrap(~timepoint_classification, nrow = 1) +
+  
+  geom_hline(yintercept = c(-log10(0.05)),
+             color = "black", linetype = "dashed") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray") +
+  geom_vline(xintercept = c(-5, 5), color = "black", linetype = "dashed") +
+  
+  geom_point(aes(size = mean_tot, fill = signif_clust), shape = 21) +
+  geom_text_repel(aes(label = signif_marker, color = signif_clust,
+                      size = mean_tot), max.overlaps = 20) +
+  
+  scale_fill_manual(values = cp_main_clust) +
+  scale_color_manual(values = cp_main_clust) +
+  scale_size_continuous(range = c(0, 6), limits = c(0, 100)) +
+  xlab(label = "Delta % of Positive") +
+  ylab(label = "-log10(adjusted p-value)") +
+  theme_bw() +
+  theme(panel.grid = element_blank()) +
+  guides(size = guide_legend(title = "Average % of Positive"),
+         color = "none",
+         fill = guide_legend(title = "Main Clusters",
+                              override.aes = list(size = 4)))
+
+width_in_cm <- 5.5 ### EDIT
+height_in_cm <- 6 ### EDIT
+p_fixed <- set_panel_size(p, width  = unit(width_in_cm, "cm"),
+                          height = unit(height_in_cm, "cm"))
+
+ggsave(p_fixed, filename = "../3_figures/Figure S3G.pdf", width = 12)
+
+rm(clusters_of_interest, md_temp, data_temp, i, cutoff_temp, data_plot_temp,
+   data_plot, data_plot_stat, p, width_in_cm, height_in_cm, p_fixed) # cleanup
+```

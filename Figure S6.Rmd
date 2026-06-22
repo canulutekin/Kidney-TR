@@ -1,0 +1,97 @@
+---
+title: "Figure S6"
+author: "Can Ulutekin"
+date: "2026-06-19"
+output: html_document
+---
+
+### Cleanup
+
+```{r}
+rm(list = ls())
+```
+
+### Packages
+
+```{r}
+library(tidyverse)
+library(ggh4x)
+library(egg)
+```
+
+### Color Palettes
+
+```{r}
+cp_biax <- c("#00007F", "blue", "#007FFF", "cyan",
+             "#7FFF7F", "yellow", "#FF7F00", "red", "#7F0000")
+```
+
+### Load Data
+
+```{r}
+data_cyto <- readRDS(file = "../2_data/Discovery/data_cyto.rds")
+data_cutoff_cyto <- readRDS(file = "../2_data/Discovery/data_cutoff_cyto.rds")
+```
+
+### Parameters
+
+```{r}
+cyto_markers <- c("2B4", "CCR7", "CD127", "CD154", "CD16", "CD161", "CD20",
+                  "CD226", "CD25", "CD27", "CD3", "CD38", "CD39", "CD4",
+                  "CD45RA", "CD56", "CD57", "CD69", "CD8", "GMCSF",
+                  "GranzymeB", "HLADR", "IFNg", "IL17A", "IL2", "KLRG1",
+                  "PD1", "Perforin", "TCRgd", "TNF")
+
+cyto_cytokines <- c("GMCSF", "GranzymeB", "IFNg",
+                    "IL17A", "IL2", "Perforin", "TNF")
+```
+
+### Figure S6A
+
+```{r}
+data_plot <- data_cyto %>%
+  dplyr::group_by(sample_id) %>%
+  dplyr::slice_sample(n = 2000, replace = FALSE) %>%
+  dplyr::ungroup()
+
+marker_pairs <- list(
+  c("GranzymeB", "Perforin"),
+  c("TNF", "IL2"),
+  c("IFNg", "GMCSF"),
+  c("IL17A", "IL2")
+)
+
+pdf("../3_figures/Figure S6A.pdf", width = 3, height = 3)
+for (marker_pair in marker_pairs) {
+  x_marker <- marker_pair[1]
+  y_marker <- marker_pair[2]
+
+  x_cutoff <- data_cutoff_cyto %>%
+    dplyr::filter(markers == x_marker) %>%
+    .$cutoffs
+
+  y_cutoff <- data_cutoff_cyto %>%
+    dplyr::filter(markers == y_marker) %>%
+    .$cutoffs
+
+  p <- ggplot(data_plot,
+              aes(x = get(x_marker), y = get(y_marker))) +
+    geom_bin_2d(bins = 300, na.rm = TRUE) +
+    xlim(-0.1, 1.1) +
+    ylim(-0.1, 1.1) +
+    geom_vline(xintercept = x_cutoff) +
+    geom_hline(yintercept = y_cutoff) +
+    coord_fixed(ratio = 1) +
+    xlab(x_marker) +
+    ylab(y_marker) +
+    scale_fill_gradientn(colours = cp_biax, trans = "sqrt") +
+    theme_bw() +
+    theme(legend.position="none")
+
+  print(p)
+}
+invisible(dev.off())
+
+rm(data_plot, marker_pairs, marker_pair,
+   x_marker, y_marker, x_cutoff, y_cutoff, p) # cleanup
+```

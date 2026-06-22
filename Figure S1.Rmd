@@ -1,0 +1,225 @@
+---
+title: "Figure S1"
+author: "Can Ulutekin"
+date: "2026-03-09"
+output: html_document
+---
+
+### Cleanup
+
+```{r}
+rm(list = ls())
+```
+
+### Packages
+
+```{r}
+library(tidyverse)
+library(ComplexHeatmap)
+library(ggh4x)
+library(egg)
+library(igraph)
+library(ggraph)
+library(circlize)
+```
+
+### Color Palettes
+
+```{r}
+cp_main_clust <- c(CD4 = "#586FE1", CD8 = "#B162CB", B = "#57BC65",
+                   NK = "#E85A5A", gdT = "#E8B34F",
+                   Treg = "#30D9BA", `NKT-like` = "#CD5E93",
+                   Myeloid = "#CD9556")
+
+cp_black_white <- c("#FFFFFF", "#E6E6E6", "#CCCCCC", "#B3B3B3",
+                    "#999999", "#808080", "#666666", "#4D4D4D",
+                    "#333333", "#1A1A1A", "#000000")
+```
+
+### Load Data
+
+```{r}
+data_surf <- readRDS(file = "../2_data/Discovery/data_surf.rds")
+```
+
+### Parameters
+
+```{r}
+surf_markers <- c("2B4", "CCR7", "CD16", "CD161", "CD19", "CD226", "CD25",
+                  "CD27", "CD28", "CD3", "CD38", "CD39", "CD4", "CD45RA",
+                  "CD56", "CD62L", "CD69", "CD8", "CD95", "CTLA4", "CX3CR1",
+                  "CXCR5", "Eomes", "FoxP3", "GranzymeB", "GranzymeK", "ICOS",
+                  "Ki67", "KLRG1", "PD1", "SLAMF6", "Tbet", "TCF1_7", "TCRgd",
+                  "TIGIT", "TIM3", "TOX")
+```
+
+### Figure S1A-tree
+
+```{r}
+edges <- data.frame(
+  from = c(
+    # Root to Main Clusters
+    rep("All Cells", 8), 
+    # Main Clusters to Sub-clusters
+    rep("CD4", 5),
+    rep("CD8", 5),
+    rep("B", 2),
+    rep("NK", 2),
+    rep("gdT", 1),
+    rep("Treg", 3),
+    rep("NKT-like", 1),
+    rep("Myeloid", 1)
+  ),
+  to = c(
+    # Main clusters
+    "CD4", "CD8", "B", "NK", "gdT", "Treg", "NKT-like", "Myeloid",
+    
+    # Sub-clusters
+    "Naive", "TEMRA", "Central Memory", "Effector Memory", "Tex",
+    "Naive", "TEMRA", "Central Memory", "Effector Memory", "Tex",
+    "Naive", "Memory",
+    "CD56bright", "CD56dim",
+    "NA",
+    "Naive", "Intermediate", "Activated",
+    "NA",
+    "NA"
+  )
+)
+
+data_plot <- graph_from_data_frame(edges)
+
+p <- ggraph(data_plot, layout = 'dendrogram', circular = FALSE) + 
+  geom_edge_diagonal(color = "gray50", alpha = 0.8) +
+  
+  geom_node_point(aes(color = name), size = 5) + 
+  
+  # 1. Change hjust to > 1 to push the text to the LEFT of the nodes
+  geom_node_text(aes(label = name), hjust = 1.2, vjust = 0.5, size = 6) +
+  
+  theme_void() +
+  
+  # 2. Reverse the "depth" axis to invert the tree
+  scale_y_reverse() +
+  scale_x_reverse() + 
+  
+  # 3. Keep the flip to make it horizontal
+  coord_flip(clip = "off") +
+  scale_color_manual(values = cp_main_clust) +
+  
+  theme(
+    legend.position = "none",
+    # 4. Move the large margin to the LEFT (l = 100) to make room for labels
+    plot.margin = margin(t = 10, r = 10, b = 10, l = 100) 
+  ) +
+  labs(title = "Clustering Strategy")
+
+pdf(file = "../3_figures/Figure S1A_tree.pdf")
+print(p)
+invisible(dev.off())
+
+rm(edges, data_plot, p) # cleanup
+```
+
+### Figure S1A-heatmap
+
+```{r}
+markers_temp <- c("CD19", "CD3", "CD4", "CD56", "CD8", "FoxP3", "TCRgd",
+                  "CCR7", "CD16", "CD27", "CD28", "CD38",
+                  "CD39", "CD45RA", "CD95", "ICOS", "PD1")
+
+data_expr <- data_surf %>%
+  dplyr::filter(main_clust %in% c("CD4", "CD8", "B", "NK",
+                                  "gdT", "Treg", "NKT-like",
+                                  "Unclassified")) %>%
+  dplyr::mutate(main_clust = case_when(
+    main_clust == "Unclassified" ~ "Myeloid",
+    .default = main_clust
+  )) %>%
+  dplyr::mutate(complete_clust = case_when(
+    !is.na(sub_clust) ~ paste(main_clust, sub_clust, sep = ": "),
+    is.na(sub_clust) ~ main_clust,
+    .default = NA_character_
+  )) %>%
+  dplyr::mutate(complete_clust = factor(
+    complete_clust,
+    levels = c(
+      "CD4: Naive", "CD4: TEMRA", "CD4: Central Memory", "CD4: Effector Memory", "CD4: Tex",
+      "CD8: Naive", "CD8: TEMRA", "CD8: Central Memory", "CD8: Effector Memory", "CD8: Tex",
+      "B: Naive", "B: Memory",
+      "NK: CD56bright", "NK: CD56dim",
+      "gdT",
+      "Treg: Naive", "Treg: Intermediate", "Treg: Activated",
+      "NKT-like",
+      "Myeloid"
+    )
+  )) %>%
+  dplyr::group_by(sample_id, complete_clust) %>%
+  dplyr::summarise(across(.cols = all_of(markers_temp), .fns = median)) %>%
+  dplyr::ungroup() %>%
+  dplyr::group_by(complete_clust) %>%
+  dplyr::summarise(across(.cols = all_of(markers_temp), .fns = mean)) %>%
+  dplyr::ungroup() %>%
+  dplyr::arrange(complete_clust) %>%
+  tibble::column_to_rownames("complete_clust") %>%
+  as.matrix()
+
+data_freq <- data_surf %>%
+  dplyr::filter(main_clust %in% c("CD4", "CD8", "B", "NK",
+                                  "gdT", "Treg", "NKT-like",
+                                  "Unclassified")) %>%
+  dplyr::mutate(main_clust = case_when(
+    main_clust == "Unclassified" ~ "Myeloid",
+    .default = main_clust
+  )) %>%
+  dplyr::mutate(complete_clust = case_when(
+    !is.na(sub_clust) ~ paste(main_clust, sub_clust, sep = ": "),
+    is.na(sub_clust) ~ main_clust,
+    .default = NA_character_
+  )) %>%
+  dplyr::mutate(complete_clust = factor(
+    complete_clust,
+    levels = c(
+      "CD4: Naive", "CD4: TEMRA", "CD4: Central Memory", "CD4: Effector Memory", "CD4: Tex",
+      "CD8: Naive", "CD8: TEMRA", "CD8: Central Memory", "CD8: Effector Memory", "CD8: Tex",
+      "B: Naive", "B: Memory",
+      "NK: CD56bright", "NK: CD56dim",
+      "gdT",
+      "Treg: Naive", "Treg: Intermediate", "Treg: Activated",
+      "NKT-like",
+      "Myeloid"
+    )
+  )) %>%
+  dplyr::select(sample_id, complete_clust) %>%
+  dplyr::group_by(sample_id) %>%
+  dplyr::add_tally(name = "total_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::group_by(sample_id, complete_clust) %>%
+  dplyr::add_tally(name = "clust_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::distinct() %>%
+  dplyr::mutate(frequency = 100 * clust_count / total_count) %>%
+  dplyr::group_by(complete_clust) %>%
+  dplyr::summarise(frequency = mean(frequency)) %>%
+  dplyr::ungroup() %>%
+  dplyr::arrange(complete_clust) %>%
+  tibble::column_to_rownames("complete_clust") %>%
+  as.matrix()
+
+row_anno = rowAnnotation(freq = anno_barplot(data_freq))
+
+p <- Heatmap(data_expr,
+             col = cp_black_white,
+             cluster_rows = FALSE,
+             cluster_columns = FALSE,
+             show_column_dend = FALSE,
+             show_row_dend = FALSE,
+             right_annotation = row_anno,
+             width = ncol(data_expr)*unit(7, "mm"),
+             height = nrow(data_expr)*unit(7, "mm"))
+
+pdf(file = "../3_figures/Figure S1A_heatmap.pdf", width = 14, height = 8)
+print(p)
+invisible(dev.off())
+
+rm(data_expr, data_freq, row_anno, p) # cleanup
+```

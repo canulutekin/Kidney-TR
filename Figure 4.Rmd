@@ -1,0 +1,902 @@
+---
+title: "Figure 4"
+author: "Can Ulutekin"
+date: "2026-03-03"
+output: html_document
+---
+
+### Cleanup
+
+```{r}
+rm(list = ls())
+```
+
+### Packages
+
+```{r}
+library(tidyverse)
+library(ggh4x)
+library(ggrepel)
+library(egg)
+library(ggprism)
+library(lmerTest)
+library(ggpubr)
+library(scales)
+library(survival)
+library(survminer)
+library(rlang)
+library(pROC)
+```
+
+### Color Palettes
+
+```{r}
+cp_main_clust <- c(CD4 = "#586FE1", CD8 = "#B162CB", B = "#57BC65",
+                   NK = "#E85A5A", gdT = "#E8B34F",
+                   Treg = "#30D9BA", `NKT-like` = "#CD5E93",
+                   Myeloid = "#CD9556")
+
+cp_timepoint <- c(D0 = "#F0D08E", M3 = "#E2A97E", M12 = "#CB8276")
+
+cp_rejection <- c(Stable = "#4a7a96", TCMR = "#ee8695")
+```
+
+### Custom Functions
+
+```{r}
+custom_pval_unpaired <- function(value_col, group_col, group_order){
+  data_ <- data.frame(group = group_col, value = value_col) %>%
+    dplyr::filter(group %in% group_order) %>%
+    dplyr::mutate(group = factor(group, levels = group_order)) %>%
+    dplyr::arrange(group) %>%
+    na.omit()
+  
+  x <- data_ %>%
+    dplyr::filter(group == group_order[1]) %>%
+    .$value
+  
+  y <- data_ %>%
+    dplyr::filter(group == group_order[2]) %>%
+    .$value
+  
+  if(length(x) <= 1 | length(y) <= 1){
+    return(NA_real_)
+  }
+  
+  result <- wilcox.test(x, y, paired = FALSE)
+  return(result$p.value)
+}
+
+# Helper function to format estimates: rounds to 3 decimals and adds your chosen suffix
+fmt_est <- function(term_name, suffix = "") {
+  val <- coef_table[term_name, "Estimate"]
+  # Add a '+' sign if the number is positive, then format
+  sprintf("%s%.3f%s", ifelse(val > 0, "+", ""), val, suffix)
+}
+
+# Helper function to format p-values cleanly
+fmt_p <- function(term_name) {
+  pval <- coef_table[term_name, "Pr(>|t|)"]
+  if (pval < 0.001) {
+    return("< 0.001")
+  } else {
+    return(sprintf("%.3f", pval))
+  }
+}
+
+custom_stat_format <- function(data_stat, p_val_col, comparison_col = NULL, step_group_by = NULL){
+  
+  if(!is.null(comparison_col)){
+    all_comp <- data_stat %>%
+      dplyr::select(dplyr::all_of(comparison_col)) %>%
+      dplyr::arrange(!!rlang::sym(comparison_col)) %>% 
+      dplyr::distinct() %>%
+      dplyr::pull(1) 
+  } else {
+    all_comp <- NA_character_
+  }
+  
+  geom_list <- list()
+  
+  for (comp_temp in all_comp) {
+    if(!is.null(comparison_col)){
+      data_stat_temp <- data_stat %>%
+        dplyr::filter(!!rlang::sym(comparison_col) == comp_temp)
+    } else {
+      # Handle the NULL case so data_stat_temp exists
+      data_stat_temp <- data_stat 
+    }
+    
+    data_stat_temp_ns <- data_stat_temp %>%
+      dplyr::filter(!!rlang::sym(p_val_col) == "NS.")
+    
+    if(nrow(data_stat_temp_ns) > 0){
+      geom_list <- append(geom_list, list(
+        add_pvalue(data_stat_temp_ns,
+                   xmin = "xmin",
+                   xmax = "xmax",
+                   label = p_val_col,
+                   y.position = "y_pos",
+                   tip.length = 0,
+                   step.group.by = step_group_by,
+                   bracket.size = 0.5,
+                   label.size = 3.5)
+      ))
+    }
+    
+    data_stat_temp_s <- data_stat_temp %>%
+      dplyr::filter(!!rlang::sym(p_val_col) != "NS.")
+    
+    if(nrow(data_stat_temp_s) > 0){
+      geom_list <- append(geom_list, list(
+        add_pvalue(data_stat_temp_s,
+                   xmin = "xmin",
+                   xmax = "xmax",
+                   label = p_val_col,
+                   y.position = "y_pos",
+                   tip.length = 0,
+                   step.group.by = step_group_by,
+                   bracket.size = 0.5,
+                   label.size = 5)
+      ))
+    }
+  }
+  
+  # Return the list of ggplot layers
+  return(geom_list)
+}
+
+custom_delta_mean <- function(value_col, group_col, group_order){
+  data_ <- data.frame(group = group_col, value = value_col) %>%
+    dplyr::filter(group %in% group_order) %>%
+    dplyr::mutate(group = factor(group, levels = group_order)) %>%
+    dplyr::arrange(group) %>%
+    na.omit()
+  
+  x <- data_ %>%
+    dplyr::filter(group == group_order[1]) %>%
+    .$value
+  
+  y <- data_ %>%
+    dplyr::filter(group == group_order[2]) %>%
+    .$value
+  
+  if(length(x) <= 1 | length(y) <= 1){
+    return(NA_real_)
+  }
+  
+  x <- mean(x)
+  y <- mean(y)
+  
+  result <- abs(y - x)
+  
+  return(result)
+}
+
+custom_sign <- function(value_col, group_col, group_order, by = "mean"){
+  data_ <- data.frame(group = group_col, value = value_col) %>%
+    dplyr::filter(group %in% group_order) %>%
+    dplyr::mutate(group = factor(group, levels = group_order)) %>%
+    dplyr::arrange(group) %>%
+    na.omit()
+  
+  x <- data_ %>%
+    dplyr::filter(group == group_order[1]) %>%
+    .$value
+  
+  y <- data_ %>%
+    dplyr::filter(group == group_order[2]) %>%
+    .$value
+  
+  if(length(x) <= 1 | length(y) <= 1){
+    return(NA_real_)
+  }
+  
+  if(by == "mean"){
+   diff <- mean(y) - mean(x)
+  }
+  
+  if(by == "median"){
+    diff <- median(y) - median(x)
+  }
+  
+  return(sign(diff))
+}
+```
+
+### Load Data
+
+```{r}
+data_surf <- readRDS(file = "../2_data/Discovery/data_surf.rds")
+data_cyto <- readRDS(file = "../2_data/Discovery/data_cyto.rds")
+data_cutoff_cyto <- readRDS(file = "../2_data/Discovery/data_cutoff_cyto.rds")
+md_sample_surf <- readRDS(file = "../2_data/Discovery/md_sample_surf.rds")
+md_sample_cyto <- readRDS(file = "../2_data/Discovery/md_sample_cyto.rds")
+md_patient <- readRDS(file = "../2_data/Discovery/md_patient.rds")
+
+data_surf_int <- readRDS(file = "../2_data/Integrated/data_surf.rds")
+md_sample_surf_int <- readRDS(file = "../2_data/Integrated/md_sample_surf.rds")
+md_reject_time_int <- readRDS(file = "../2_data/Integrated/md_sample_time.rds")
+md_patient_int <- readRDS(file = "../2_data/Integrated/md_patient.rds")
+
+data_surf_val <- readRDS(file = "../2_data/Validation/data_surf.rds")
+md_sample_surf_val <- readRDS(file = "../2_data/Validation/md_sample_surf.rds")
+md_patient_val <- readRDS(file = "../2_data/Validation/md_patient.rds")
+```
+
+### Parameters
+
+```{r}
+surf_markers <- c("2B4", "CCR7", "CD16", "CD161", "CD19", "CD226", "CD25",
+                 "CD27", "CD28", "CD3", "CD38", "CD39", "CD4", "CD45RA",
+                 "CD56", "CD62L", "CD69", "CD8", "CD95", "CTLA4", "CX3CR1",
+                 "CXCR5", "Eomes", "FoxP3", "GranzymeB", "GranzymeK", "ICOS",
+                 "Ki67", "KLRG1", "PD1", "SLAMF6", "Tbet", "TCF1_7", "TCRgd",
+                 "TIGIT", "TIM3", "TOX")
+
+cyto_markers <- c("2B4", "CCR7", "CD127", "CD154", "CD16", "CD161", "CD20",
+                  "CD226", "CD25", "CD27", "CD3", "CD38", "CD39", "CD4",
+                  "CD45RA", "CD56", "CD57", "CD69", "CD8", "GMCSF",
+                  "GranzymeB", "HLADR", "IFNg", "IL17A", "IL2", "KLRG1",
+                  "PD1", "Perforin", "TCRgd", "TNF")
+
+cyto_cytokines <- c("GMCSF", "GranzymeB", "IFNg",
+                    "IL17A", "IL2", "Perforin", "TNF")
+```
+
+### Figure 4B
+
+```{r}
+clusters_of_interest <- c("CD4", "CD8", "B", "NK", "gdT", "Treg", "NKT-like")
+
+md_temp <- md_sample_surf %>%
+  dplyr::left_join(md_patient, by = "patient_id") %>%
+  dplyr::filter(rejection_classification %in% c("Stable", "TCMR")) %>%
+  dplyr::filter(timepoint_classification %in% c("D0")) %>%
+  dplyr::filter(induction_therapy == "0") %>%
+  dplyr::select(sample_id, patient_id, timepoint_classification, rejection_classification)
+
+data_plot <- data_surf %>%
+  dplyr::filter(main_clust %in% c(clusters_of_interest, "Unclassified")) %>%
+  dplyr::inner_join(md_temp, by = "sample_id") %>%
+  dplyr::group_by(patient_id, timepoint_classification) %>%
+  dplyr::add_tally(name = "total_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(total_count >= 1000) %>%
+  dplyr::filter(main_clust %in% clusters_of_interest) %>%
+  dplyr::group_by(patient_id, timepoint_classification, main_clust) %>%
+  dplyr::add_tally(name = "clust_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::select(patient_id, rejection_classification, timepoint_classification,
+                main_clust, clust_count, total_count) %>%
+  dplyr::distinct() %>%
+  dplyr::mutate(freq = 100 * clust_count / total_count) %>%
+  dplyr::select(-c("clust_count", "total_count")) %>%
+  tidyr::pivot_wider(names_from = "main_clust",
+                     values_from = "freq", values_fill = 0) %>%
+  tidyr::pivot_longer(cols = all_of(clusters_of_interest),
+                      names_to = "main_clust", values_to = "freq") %>%
+  dplyr::mutate(main_clust = factor(main_clust, levels = clusters_of_interest))
+
+data_plot_stat <- data_plot %>%
+  dplyr::group_by(main_clust, timepoint_classification) %>%
+  dplyr::summarise(
+    pval = custom_pval_unpaired(freq, rejection_classification,  c("Stable", "TCMR"))
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::group_by(timepoint_classification) %>%
+  dplyr::mutate(pval_adj = p.adjust(pval)) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(pval_adj_sym = case_when(
+    pval_adj > 0.05 ~ "NS.",
+    pval_adj <= 0.05 & pval_adj > 0.01 ~ "*",
+    pval_adj <= 0.01 & pval_adj > 0.001 ~ "**",
+    pval_adj <= 0.001 ~ "***",
+    .default = NA_character_
+  )) %>%
+  dplyr::mutate(xmin = "Stable") %>%
+  dplyr::mutate(xmax = "TCMR") %>%
+  dplyr::left_join(
+    data_plot %>%
+      dplyr::group_by(main_clust) %>%
+      dplyr::summarise(
+        y_min = min(freq, na.rm = TRUE),
+        y_max = max(freq, na.rm = TRUE)
+      ) %>%
+      dplyr::ungroup() %>%
+      dplyr::mutate(y_pos = y_min + 1.05*(y_max-y_min)),
+    by = "main_clust"
+  )
+
+p <- ggplot(data_plot) +
+  facet_nested_wrap(facets = vars(main_clust, timepoint_classification),
+                    scales = "free_y", nrow = 1) +
+  custom_stat_format(data_stat = data_plot_stat,
+                     p_val_col = "pval_adj_sym",
+                     step_group_by = "main_clust") +
+  geom_boxplot(aes(x = rejection_classification, y = freq,
+                   fill = rejection_classification), outlier.alpha = 0) +
+  geom_jitter(aes(x = rejection_classification, y = freq),
+              width = 0.2, height = 0, size = 0.5) +
+  scale_y_continuous(expand = expansion(mult = c(0.1, 0.16))) +
+  scale_fill_manual(values = cp_rejection) +
+  xlab(label = "rejection classification") +
+  ylab(label = "% of total leukocytes") +
+  theme_bw() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1),
+        panel.grid.major.x = element_blank(),
+        panel.grid.minor.x = element_blank())
+
+width_in_cm <- 1.6 ### EDIT
+height_in_cm <- 5 ### EDIT
+p_fixed <- set_panel_size(p, width = unit(width_in_cm, "cm"),
+                          height = unit(height_in_cm, "cm"))
+
+ggsave(p_fixed, filename = "../3_figures/Figure 4B.pdf", width = 14, height = 7)
+
+rm(clusters_of_interest, data_plot, data_plot_stat,
+   p, width_in_cm, height_in_cm, p_fixed, md_temp) # cleanup
+```
+
+### Figure 4C
+
+```{r}
+clusters_of_interest <- c("CD4", "CD8", "B", "NK", "gdT", "Treg", "NKT-like")
+
+### Cyto
+md_temp <- md_sample_cyto %>%
+  dplyr::left_join(md_patient, by = "patient_id") %>%
+  dplyr::filter(rejection_classification %in% c("Stable", "TCMR")) %>%
+  dplyr::filter(timepoint_classification %in% c("D0")) %>%
+  dplyr::filter(induction_therapy == "0") %>%
+  dplyr::select(sample_id, patient_id, timepoint_classification, rejection_classification)
+
+data_temp <- data_cyto %>%
+  dplyr::filter(main_clust %in% clusters_of_interest) %>%
+  dplyr::inner_join(md_temp, by = "sample_id") %>%
+  dplyr::group_by(patient_id, timepoint_classification, main_clust) %>%
+  dplyr::add_tally(name = "clust_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(clust_count >= 100)
+
+### I use a for loop which makes execution time longer but memory usage less
+for (i in cyto_cytokines) {
+  cutoff_temp <- data_cutoff_cyto %>%
+    dplyr::filter(markers == i) %>%
+    .$cutoffs
+  
+  data_plot_temp <- data_temp %>%
+    dplyr::select(c("patient_id", "sample_id", "main_clust",
+                    "timepoint_classification", "clust_count",
+                    "rejection_classification", all_of(i))) %>%
+    dplyr::mutate(markers := i) %>%
+    dplyr::rename(expression = all_of(i)) %>%
+    dplyr::mutate(posneg = if_else(expression >= cutoff_temp,
+                                   "positive", "negative",
+                                   NA_character_)) %>%
+    dplyr::group_by(posneg, markers, patient_id, sample_id, main_clust,
+                    timepoint_classification, clust_count, rejection_classification) %>%
+    dplyr::tally(name = "pos_neg_count") %>%
+    dplyr::ungroup() %>%
+    dplyr::mutate(fix = if_else(pos_neg_count == clust_count & posneg == "negative",
+                                1, 0, NA_real_)) %>%
+    dplyr::mutate(posneg = if_else(fix == 1, "positive", posneg, NA_character_)) %>%
+    dplyr::mutate(pos_neg_count = if_else(fix == 1, 0, pos_neg_count, NA_real_)) %>%
+    dplyr::filter(posneg == "positive") %>%
+    dplyr::select(- c("posneg", "fix"))
+  
+  if(match(i, cyto_cytokines) == 1){
+    data_plot <- data_plot_temp
+  } else {
+    data_plot <- data_plot %>%
+      dplyr::bind_rows(data_plot_temp)
+  }
+}
+
+data_plot <- data_plot %>%
+  dplyr::mutate(freq_pos = 100 * pos_neg_count / clust_count) %>%
+  dplyr::arrange(patient_id, timepoint_classification, main_clust, markers)
+
+data_plot_stat <- data_plot %>%
+  dplyr::group_by(main_clust, markers, timepoint_classification) %>%
+  dplyr::summarise(
+    pval = custom_pval_unpaired(freq_pos, rejection_classification, c("Stable", "TCMR")),
+    delta_mean = custom_delta_mean(freq_pos, rejection_classification, c("Stable", "TCMR")),
+    mean_tot = mean(freq_pos),
+    sign = custom_sign(freq_pos, rejection_classification, c("Stable", "TCMR"))
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(mean_tot >= 5) %>%
+  dplyr::group_by(timepoint_classification, main_clust) %>%
+  dplyr::mutate(pval_adj = p.adjust(p = pval, method = "BH")) %>%
+  dplyr::ungroup() %>%
+  dplyr::group_by(main_clust, timepoint_classification) %>%
+  dplyr::mutate(pval_adj = p.adjust(pval)) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(signif_clust = if_else(
+    pval_adj <= 0.05 & abs(delta_mean) >= 5 & mean_tot >= 5, main_clust,
+    NA_character_, NA_character_)) %>%
+  dplyr::mutate(signif_marker = if_else(
+    pval_adj <= 0.05 & abs(delta_mean) >= 5 & mean_tot >= 5, markers,
+    NA_character_, NA_character_)) %>%
+  dplyr::mutate(selected = if_else(!is.na(signif_clust),
+                                   1, 0, NA_real_)) %>%
+  dplyr::mutate(signif_clust = factor(signif_clust,
+                                    levels = c("CD4", "CD8", "B", "NK", "gdT",
+                                               "Treg", "NKT-like"))) %>%
+  dplyr::arrange(selected, desc(mean_tot))
+
+p <- ggplot(data_plot_stat,
+       aes(x = sign*delta_mean, y = -log10(pval_adj))) +
+  facet_wrap(~timepoint_classification, nrow = 1) +
+  
+  geom_hline(yintercept = c(-log10(0.05)),
+             color = "black", linetype = "dashed") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray") +
+  geom_vline(xintercept = c(-5, 5), color = "black", linetype = "dashed") +
+  
+  geom_point(aes(size = mean_tot, fill = signif_clust), shape = 21) +
+  geom_text_repel(aes(label = signif_marker, color = signif_clust,
+                      size = mean_tot), max.overlaps = 20) +
+  
+  scale_fill_manual(values = cp_main_clust) +
+  scale_color_manual(values = cp_main_clust) +
+  scale_size_continuous(range = c(0, 8), limits = c(0, 100)) +
+  xlab(label = "Delta % of Positive") +
+  ylab(label = "-log10(adjusted p-value)") +
+  theme_bw() +
+  theme(panel.grid = element_blank()) +
+  guides(size = guide_legend(title = "Average % of Positive"),
+         color = "none",
+         fill = guide_legend(title = "Main Clusters",
+                              override.aes = list(size = 4)))
+
+width_in_cm <- 5 ### EDIT # 6.4
+height_in_cm <- 5 ### EDIT
+p_fixed <- set_panel_size(p, width  = unit(width_in_cm, "cm"),
+                          height = unit(height_in_cm, "cm"))
+
+ggsave(p_fixed, filename = "../3_figures/Figure 4C.pdf", width = 12)
+
+rm(clusters_of_interest, md_temp, data_temp, i, cutoff_temp, data_plot_temp,
+   data_plot, p, width_in_cm, height_in_cm, p_fixed, data_plot_stat) # cleanup
+```
+
+### Figure 4D
+
+```{r}
+### Cyto
+md_temp <- md_sample_cyto %>%
+  dplyr::left_join(md_patient, by = "patient_id") %>%
+  dplyr::filter(rejection_classification %in% c("Stable", "TCMR")) %>%
+  dplyr::filter(timepoint_classification %in% c("D0")) %>%
+  dplyr::filter(induction_therapy == "0") %>%
+  dplyr::select(sample_id, patient_id, timepoint_classification, rejection_classification)
+
+data_temp <- data_cyto %>%
+  dplyr::filter(main_clust %in% c("CD4")) %>%
+  dplyr::inner_join(md_temp, by = "sample_id") %>%
+  dplyr::group_by(patient_id, timepoint_classification, main_clust) %>%
+  dplyr::add_tally(name = "clust_count") %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(clust_count >= 100)
+
+### I use a for loop which makes execution time longer but memory usage less
+for (i in cyto_cytokines) {
+  cutoff_temp <- data_cutoff_cyto %>%
+    dplyr::filter(markers == i) %>%
+    .$cutoffs
+  
+  data_plot_temp <- data_temp %>%
+    dplyr::select(c("patient_id", "sample_id", "main_clust",
+                    "timepoint_classification", "clust_count",
+                    "rejection_classification", all_of(i))) %>%
+    dplyr::mutate(markers := i) %>%
+    dplyr::rename(expression = all_of(i)) %>%
+    dplyr::mutate(posneg = if_else(expression >= cutoff_temp,
+                                   "positive", "negative",
+                                   NA_character_)) %>%
+    dplyr::group_by(posneg, markers, patient_id, sample_id, main_clust,
+                    timepoint_classification, clust_count, rejection_classification) %>%
+    dplyr::tally(name = "pos_neg_count") %>%
+    dplyr::ungroup() %>%
+    dplyr::mutate(fix = if_else(pos_neg_count == clust_count & posneg == "negative",
+                                1, 0, NA_real_)) %>%
+    dplyr::mutate(posneg = if_else(fix == 1, "positive", posneg, NA_character_)) %>%
+    dplyr::mutate(pos_neg_count = if_else(fix == 1, 0, pos_neg_count, NA_real_)) %>%
+    dplyr::filter(posneg == "positive") %>%
+    dplyr::select(- c("posneg", "fix"))
+  
+  if(match(i, cyto_cytokines) == 1){
+    data_plot <- data_plot_temp
+  } else {
+    data_plot <- data_plot %>%
+      dplyr::bind_rows(data_plot_temp)
+  }
+}
+
+data_plot <- data_plot %>%
+  dplyr::mutate(freq_pos = 100 * pos_neg_count / clust_count) %>%
+  dplyr::arrange(patient_id, timepoint_classification, main_clust, markers)
+
+data_plot_stat <- data_plot %>%
+  dplyr::group_by(main_clust, markers, timepoint_classification) %>%
+  dplyr::summarise(
+    pval = custom_pval_unpaired(freq_pos, rejection_classification, c("Stable", "TCMR")),
+    mean_tot = mean(freq_pos)
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(mean_tot >= 5) %>%
+  dplyr::select(-mean_tot) %>%
+  dplyr::group_by(timepoint_classification, main_clust) %>%
+  dplyr::mutate(pval_adj = p.adjust(p = pval, method = "BH")) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(pval_adj_sym = case_when(
+    pval_adj > 0.05 ~ "NS.",
+    pval_adj <= 0.05 & pval_adj > 0.01 ~ "*",
+    pval_adj <= 0.01 & pval_adj > 0.001 ~ "**",
+    pval_adj <= 0.001 ~ "***",
+    .default = NA_character_
+  )) %>%
+  dplyr::mutate(xmin = "Stable") %>%
+  dplyr::mutate(xmax = "TCMR") %>%
+  dplyr::left_join(
+    data_plot %>%
+      dplyr::group_by(main_clust, markers) %>%
+      dplyr::summarise(
+        y_min = min(freq_pos, na.rm = TRUE),
+        y_max = max(freq_pos, na.rm = TRUE)
+      ) %>%
+      dplyr::ungroup() %>%
+      dplyr::mutate(y_pos = y_min + 1.05*(y_max-y_min)),
+    by = c("main_clust", "markers")
+  ) %>%
+  dplyr::filter(main_clust == "CD4" & markers %in% c("TNF", "IL2"))
+
+data_plot <- data_plot %>%
+  dplyr::filter(main_clust == "CD4" & markers %in% c("TNF", "IL2"))
+
+p <- ggplot(data_plot) +
+  facet_nested_wrap(facets = vars(main_clust, markers, timepoint_classification),
+                    scales = "free_y", nrow = 1) +
+  custom_stat_format(data_stat = data_plot_stat,
+                     p_val_col = "pval_adj_sym",
+                     step_group_by = "markers") +
+  geom_boxplot(aes(x = rejection_classification, y = freq_pos,
+                   fill = rejection_classification), outlier.alpha = 0) +
+  geom_jitter(aes(x = rejection_classification, y = freq_pos),
+              width = 0.2, height = 0, size = 0.5) +
+  scale_y_continuous(expand = expansion(mult = c(0.1, 0.16))) +
+  scale_fill_manual(values = cp_rejection) +
+  xlab(label = "rejection classification") +
+  ylab(label = "% of positive") +
+  theme_bw() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1),
+        panel.grid.major.x = element_blank(),
+        panel.grid.minor.x = element_blank())
+
+width_in_cm <- 1.6 ### EDIT
+height_in_cm <- 5 ### EDIT
+p_fixed <- set_panel_size(p, width = unit(width_in_cm, "cm"),
+                          height = unit(height_in_cm, "cm"))
+
+ggsave(p_fixed, filename = "../3_figures/Figure 4D.pdf", width = 14, height = 7)
+
+rm(md_temp, data_temp, i, cutoff_temp, data_plot_temp, data_plot_stat,
+   data_plot, p, width_in_cm, height_in_cm, p_fixed) # cleanup
+```
+
+### Figure 4E
+
+```{r}
+clusters_of_interest <- c("CD4", "CD8", "B", "NK", "gdT", "Treg", "NKT-like")
+
+year_length <- 365.25
+month_length <- year_length/12
+
+md_temp <- md_sample_surf_int %>%
+  dplyr::left_join(md_patient_int, by = c("patient_id")) %>%
+  dplyr::left_join(md_reject_time_int %>%
+                     dplyr::select(sample_id, days_since_tr),
+                   by = "sample_id") %>%
+  dplyr::filter(rejection_classification %in% c("Stable", "TCMR")) %>%
+  dplyr::filter(!(is.na(timepoint_classification) & days_since_tr <= 0)) %>%
+  dplyr::mutate(days_since_tr = if_else(days_since_tr < 0,
+                                        0, days_since_tr, NA_real_)) %>%
+  dplyr::select(sample_id, patient_id, timepoint_classification,
+                rejection_classification, days_since_tr)
+
+data_plot <- data_surf_int %>%
+  dplyr::filter(main_clust %in% c(clusters_of_interest, "Unclassified")) %>%
+  dplyr::inner_join(md_temp, by = "sample_id") %>%
+  dplyr::count(patient_id, sample_id, main_clust,
+               rejection_classification, days_since_tr, name = "clust_count") %>%
+  dplyr::group_by(sample_id) %>%
+  dplyr::mutate(total_count = sum(clust_count)) %>%
+  dplyr::ungroup() %>%
+  dplyr::filter(total_count >= 1000, main_clust == "Treg") %>%
+  dplyr::mutate(
+    freq = 100 * clust_count / total_count,
+    months_since_tr = days_since_tr / month_length
+  ) %>%
+  dplyr::filter(months_since_tr <= 24) %>%
+  dplyr::mutate(
+    D0_M3    = pmin(months_since_tr, 3),
+    M3_M12   = pmax(0, pmin(months_since_tr - 3, 9)),
+    Post_M12 = pmax(0, months_since_tr - 12)
+  )
+
+p <- ggplot(data_plot,
+       aes(x = months_since_tr, y = freq, 
+           color = rejection_classification, 
+           fill = rejection_classification)) +
+  facet_nested_wrap(facets = vars(main_clust)) +
+  geom_line(aes(group = patient_id), alpha = 0.25, linewidth = 0.5) +
+  geom_point(alpha = 0.4, size = 1.5, shape = 16) +
+  geom_smooth(aes(group = rejection_classification), 
+              method = "lm", 
+              formula = y ~ I(pmin(x, 3)) + I(pmax(0, pmin(x - 3, 9))) + I(pmax(0, x - 12)),
+              alpha = 0.2, linewidth = 1.2) +
+  scale_x_continuous(breaks = scales::breaks_width(3)) +
+  scale_y_continuous(breaks = scales::breaks_width(1)) +
+  scale_color_manual(values = c("Stable" = "#4a7a96", "TCMR" = "#ee8695")) +
+  scale_fill_manual(values = c("Stable" = "#4a7a96", "TCMR" = "#ee8695")) +
+  theme_bw() +
+  labs(
+    x = "Months Since Transplantation",
+    y = "% of total leukocytes",
+    color = "Rejection Classification",
+    fill = "Rejection Classification"
+  ) +
+  theme(
+    panel.grid.minor = element_blank(),
+    legend.position = "right",
+    text = element_text(size = 12)
+  )
+
+width_in_cm <- 13 ### EDIT
+height_in_cm <- 7.5 ### EDIT
+p_fixed <- set_panel_size(p, width = unit(width_in_cm, "cm"),
+                          height = unit(height_in_cm, "cm"))
+
+ggsave(p_fixed, filename = "../3_figures/Figure 4E_plot.pdf", width = 14, height = 7)
+
+model <- lmerTest::lmer(
+  freq ~ (D0_M3 + M3_M12 + Post_M12) * rejection_classification + (1 | patient_id), 
+  data = data_plot
+)
+
+# Extract the coefficient table from the model
+coef_table <- as.data.frame(summary(model)$coefficients)
+
+# Automatically build the data frame by calling the model terms
+stats_data <- data.frame(
+  `Clinical Phase` = c("Baseline (Day 0)",
+                       "Day 0 - Month 3", "Day 0 - Month 3",
+                       "Month 3 - Month 12", "Month 3 - Month 12",
+                       "> Month 12", "> Month 12"),
+  `Effect Tested` = c("TCMR vs. Stable",
+                      "Early Trajectory", "Diff. in TCMR",
+                      "1st-Year Trajectory", "Diff. in TCMR",
+                      "Sustained Trajectory", "Diff. in TCMR"),
+  `Estimate` = c(
+    fmt_est("rejection_classificationTCMR", "%"),
+    
+    fmt_est("D0_M3", "% / month"),
+    fmt_est("D0_M3:rejection_classificationTCMR", "% / month"),
+    
+    fmt_est("M3_M12", "% / month"),
+    fmt_est("M3_M12:rejection_classificationTCMR", "% / month"),
+    
+    fmt_est("Post_M12", "% / month"),
+    fmt_est("Post_M12:rejection_classificationTCMR", "% / month")
+  ),
+  `p-value` = c(
+    fmt_p("rejection_classificationTCMR"),
+    
+    fmt_p("D0_M3"),
+    fmt_p("D0_M3:rejection_classificationTCMR"),
+    
+    fmt_p("M3_M12"),
+    fmt_p("M3_M12:rejection_classificationTCMR"),
+    
+    fmt_p("Post_M12"),
+    fmt_p("Post_M12:rejection_classificationTCMR")
+  ),
+  check.names = FALSE # Keeps the nice column names with spaces
+)
+
+p_table <- ggpubr::ggtexttable(
+  stats_data, 
+  rows = NULL, 
+  theme = ttheme(
+    base_style = "classic",
+    padding = unit(c(4, 4), "mm")
+  )
+)
+
+ggsave(p_table, filename = "../3_figures/Figure 4E_table.pdf", width = 14, height = 7)
+
+rm(clusters_of_interest, year_length, month_length, md_temp, data_plot, p,
+   disc_valid_patients, disc_invalid_patients, width_in_cm, height_in_cm,
+   p_fixed, model, coef_table, stats_data, p_table) # cleanup
+```
+
+### Figure 4F
+
+```{r}
+invisible(gc())
+
+clusters_of_interest <- c("CD4", "CD8", "B", "NK", "gdT", "Treg", "NKT-like")
+
+year_length <- 365.25
+month_length <- year_length/12
+
+md_temp <- md_sample_surf_int %>%
+  dplyr::left_join(md_patient_int, by = c("patient_id")) %>%
+  dplyr::left_join(md_reject_time_int %>%
+                     dplyr::select(sample_id, reject_since_tr_days),
+                   by = "sample_id") %>%
+  dplyr::filter(rejection_classification %in% c("Stable", "TCMR")) %>%
+  
+  dplyr::filter(timepoint_classification %in% c("D0")) %>%
+  dplyr::mutate(reject_since_tr_months = reject_since_tr_days / month_length) %>%
+  dplyr::select(sample_id, patient_id, timepoint_classification,
+                rejection_classification, reject_since_tr_days,
+                reject_since_tr_months)
+
+data_plot <- data_surf_int %>%
+  dplyr::filter(main_clust %in% c(clusters_of_interest, "Unclassified")) %>%
+  dplyr::select(sample_id, main_clust) %>%
+  
+  dplyr::group_by(sample_id) %>%
+  dplyr::mutate(total_count = n()) %>%
+  dplyr::filter(total_count >= 1000) %>%
+  dplyr::ungroup() %>%
+  
+  dplyr::filter(main_clust == "Treg") %>%
+  dplyr::group_by(sample_id, main_clust) %>%
+  dplyr::mutate(clust_count = n()) %>%
+  dplyr::ungroup() %>%
+  
+  dplyr::distinct() %>%
+  
+  dplyr::inner_join(md_temp, by = "sample_id") %>%
+  
+  dplyr::mutate(
+    freq = 100 * clust_count / total_count,
+    freq_scaled = as.numeric(scale(freq)),
+    Treg_freq_class = factor(if_else(freq_scaled <= 0, "Low", "High"),
+                             levels = c("Low", "High")),
+    time = coalesce(reject_since_tr_months, 12),
+    rejection_first_year = if_else(rejection_classification == "TCMR", 1, 0)
+  ) %>%
+  dplyr::select(-clust_count, -total_count)
+
+km_fit <- survfit(Surv(time, rejection_first_year) ~ Treg_freq_class, data = data_plot)
+
+sd_res <- survdiff(Surv(time, rejection_first_year) ~ Treg_freq_class, data = data_plot)
+p_val <- 1 - pchisq(sd_res$chisq, length(sd_res$n) - 1)
+
+formatted_pval <- paste("p =", format.pval(p_val, digits = 3, eps = 0.001))
+
+p <- ggsurvplot(
+  km_fit,
+  data = data_plot,
+  pval = formatted_pval,
+  conf.int = TRUE,
+  risk.table = TRUE,
+  risk.table.col = "strata",
+  palette = c("#8bb559", "#8776b6"),
+  xlab = "Time (Months)",
+  ylab = "Rejection-Free Probability",
+  legend.title = "Treg Frequency",
+  legend.labs = c("Low", "High"),
+  ggtheme = theme_bw()
+)
+
+pdf(file = "../3_figures/Figure 4F.pdf", width = 5.5, height = 5)
+print(p)
+invisible(dev.off())
+
+rm(clusters_of_interest, year_length, month_length, disc_valid_patients,
+   disc_invalid_patients, md_temp, data_plot, km_fit, p) # cleanup
+```
+
+### Figure 4G
+
+```{r}
+clusters_of_interest <- c("CD4", "CD8", "B", "NK", "gdT", "Treg", "NKT-like")
+
+md_temp <- md_sample_surf %>%
+  dplyr::inner_join(md_patient, by = "patient_id") %>%
+  dplyr::filter(
+    rejection_classification %in% c("Stable", "TCMR"),
+    timepoint_classification == "D0",
+    induction_therapy == "0"
+  )
+
+md_temp_val <- md_sample_surf_val %>%
+  dplyr::inner_join(md_patient_val, by = "patient_id") %>%
+  dplyr::filter(
+    rejection_classification %in% c("Stable", "TCMR"),
+    timepoint_classification == "D0"
+  )
+
+### Frequency calculation function
+calculate_treg_freq <- function(data_obj, metadata_obj) {
+  data_obj %>%
+    dplyr::filter(main_clust %in% c(clusters_of_interest, "Unclassified")) %>%
+    dplyr::inner_join(metadata_obj, by = "sample_id") %>%
+    # Calculate total cells per patient/timepoint
+    dplyr::group_by(patient_id, timepoint_classification) %>%
+    dplyr::mutate(total_count = n()) %>% 
+    dplyr::filter(total_count >= 1000) %>%
+    # Calculate Treg counts and collapse to one row per patient
+    dplyr::summarise(
+      clust_count = sum(main_clust == "Treg"),
+      total_count = first(total_count),
+      rejection_label = first(rejection_classification),
+      .groups = "drop"
+    ) %>%
+    dplyr::mutate(
+      freq = 100 * (clust_count / total_count),
+      rejection_num = factor(ifelse(rejection_label == "TCMR", 1, 0), levels = c(0, 1))
+    )
+}
+
+### Calculate frequencies
+data_train <- calculate_treg_freq(data_surf, md_temp)
+data_val <- calculate_treg_freq(data_surf_val, md_temp_val)
+
+### Scale data
+train_mean <- mean(data_train$freq, na.rm = TRUE)
+train_sd   <- sd(data_train$freq, na.rm = TRUE)
+
+data_train <- data_train %>%
+  mutate(freq_scaled = as.vector((freq - train_mean) / train_sd))
+
+data_val <- data_val %>%
+  mutate(freq_scaled = as.vector((freq - train_mean) / train_sd))
+
+### Model
+model <- glm(rejection_num ~ freq_scaled, data = data_train, family = binomial())
+
+### Prediction
+data_val$pred <- predict(model, newdata = data_val, type = "response")
+
+### ROC, AUC
+roc_obj <- roc(
+  response  = data_val$rejection_num,
+  predictor = data_val$pred,
+  levels    = c(0, 1),
+  direction = "<" 
+)
+
+### Plot
+p <- ggroc(roc_obj, legacy.axes = TRUE, color = "black", linewidth = 1) +
+  geom_abline(slope = 1, intercept = 0,
+              linetype = "dashed", color = "grey40") +
+  annotate("text", x =  0.6, y = 0.1, 
+           label = paste0("AUC = ", round(auc(roc_obj), 3)), 
+           size = 4) +
+  coord_fixed() +
+  labs(title = "Treg Freq",
+       x = "1 - Specificity",
+       y = "Sensitivity") +
+  theme_bw() +
+  theme(plot.title = element_text(hjust = 0.5))
+
+width_in_cm <- 7 ### EDIT
+height_in_cm <- 7 ### EDIT
+p_fixed <- set_panel_size(p, width = unit(width_in_cm, "cm"),
+                          height = unit(height_in_cm, "cm"))
+
+ggsave(p_fixed, filename = "../3_figures/Figure 4G.pdf", width = 14, height = 7)
+
+rm(clusters_of_interest, md_temp, md_temp_val, calculate_treg_freq,
+   data_train, data_val, train_mean, train_sd, model, roc_obj,
+   p, width_in_cm, height_in_cm, p_fixed) # cleanup
+```
